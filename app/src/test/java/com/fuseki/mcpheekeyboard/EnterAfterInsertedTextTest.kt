@@ -31,7 +31,7 @@ class EnterAfterInsertedTextTest {
     )
 
     /** What is sent of [text] with Enter, after [happened]. */
-    private fun sent(text: String, happened: FieldTyping.() -> Unit): String = FieldTyping { suggester }.run {
+    private fun sent(text: String, happened: FieldTyping.() -> Unit): String = FieldTyping({}) { suggester }.run {
         useBoard(board)
         startField("a field")
         happened()

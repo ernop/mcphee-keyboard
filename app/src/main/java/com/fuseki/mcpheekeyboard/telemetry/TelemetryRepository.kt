@@ -311,6 +311,10 @@ class TelemetryRepository private constructor(context: Context) {
         }
     }
 
+    fun markMeantLetters(sessionToken: Long, letters: Map<Int, Char?>) {
+        queue.inSession(sessionToken, "meant_letters") { rows -> store.markMeantLetters(rows.sessionId, letters) }
+    }
+
     fun recordCorrectionEvent(
         sessionToken: Long,
         tsMs: Long,

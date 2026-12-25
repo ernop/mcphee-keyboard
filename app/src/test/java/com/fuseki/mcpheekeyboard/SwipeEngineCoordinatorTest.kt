@@ -7,6 +7,7 @@ import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineCoordinator
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import com.fuseki.mcpheekeyboard.ui.Aim
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -42,21 +43,8 @@ class SwipeEngineCoordinatorTest {
         var geometry: com.fuseki.mcpheekeyboard.swipe.KeyGeometry? = null
     }
 
-    private fun buildTouchProfile(dx: Float): TouchCalibration.Profile =
-        TouchCalibration.Profile(
-            byLetter = mapOf(
-                'a' to TouchCalibration.KeyCalibration(
-                    ch = 'a',
-                    sampleCount = 40,
-                    biasX = dx,
-                    biasY = 0f,
-                    stdX = 0.28f,
-                    widthWeight = 1.0f,
-                ),
-            ),
-            totalSamples = 40,
-            calibratedKeys = 1,
-        )
+    private fun buildTouchProfile(shiftX: Double): TouchCalibration.Profile =
+        TouchCalibration.Profile(aims = List(26) { Aim.PAINTED.copy(shiftX = shiftX) }, presses = 40)
 
     private fun buildPersonalModel(word: String): PersonalTypingModel =
         PersonalTypingModel.Builder(isVerifiedWord = { true }).apply {
@@ -87,7 +75,7 @@ class SwipeEngineCoordinatorTest {
         assertEquals(1, startedCount)
 
         // Personalization and user lists arrive while background initialization is still building.
-        val touch1 = buildTouchProfile(0.05f)
+        val touch1 = buildTouchProfile(0.005)
         val model1 = buildPersonalModel("alpha")
         val before = PersonalKnowledgeSnapshot(
             customWords = mapOf("mcphee" to "McPhee"), ignoredWords = setOf("teh"), contactNames = mapOf("zhiwei" to "Zhiwei"),
@@ -96,7 +84,7 @@ class SwipeEngineCoordinatorTest {
         coord.updatePersonalization(touch1, CLASSIC, model1)
         coord.updateKnowledge(before.copy(customWords = before.customWords + ("fuseki" to "Fuseki")))
 
-        val touch2 = buildTouchProfile(0.12f)
+        val touch2 = buildTouchProfile(0.012)
         val model2 = buildPersonalModel("beta")
         coord.updatePersonalization(touch2, CLASSIC, model2)
 
@@ -302,11 +290,11 @@ class SwipeEngineCoordinatorTest {
                     },
                 )
                 val gen = coord.beginStart {}!!
-                val oldTouch = buildTouchProfile(0.01f)
+                val oldTouch = buildTouchProfile(0.001)
                 val oldModel = buildPersonalModel("old$round")
                 coord.updatePersonalization(oldTouch, CLASSIC, oldModel)
 
-                val newTouch = buildTouchProfile(0.09f)
+                val newTouch = buildTouchProfile(0.009)
                 val newModel = buildPersonalModel("new$round")
                 val gate = CountDownLatch(1)
                 val done = CountDownLatch(2)
@@ -372,7 +360,7 @@ class SwipeEngineCoordinatorTest {
         )
         val gen = coord.beginStart {}!!
         val r2 = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.MERGE_03_JK)
-        val measuredOnR2 = buildTouchProfile(0.07f)
+        val measuredOnR2 = buildTouchProfile(0.007)
         coord.updateLayoutGeometry(r2)
         coord.updatePersonalization(measuredOnR2, r2, PersonalTypingModel.EMPTY)
         val sug = FakeEngine("sug")
@@ -387,7 +375,7 @@ class SwipeEngineCoordinatorTest {
         assertSame(measuredOnR2, sug.touchProfile)
 
         // A profile measured on another geometry never reaches the current one.
-        coord.updateTouchCalibration(buildTouchProfile(0.2f), CLASSIC)
+        coord.updateTouchCalibration(buildTouchProfile(0.02), CLASSIC)
         assertSame(TouchCalibration.EMPTY, sug.touchProfile)
     }
 }

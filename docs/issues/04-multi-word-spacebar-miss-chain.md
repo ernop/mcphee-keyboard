@@ -56,8 +56,8 @@ each layout's `spaceNeighbors` as candidates and score the replaced press itself
 - **Height:** a press in the lower, Space-facing part of its own key (`KeyGeometry.isLowOnKey`)
   takes 1.0 off the split's cost, as the old low-press bonus did.
 - **Horizontal reach:** where Space presses land is measured per layout and keyboard height from
-  Space presses alone (`TouchCalibration.SpaceReach`: mean and spread of canonical x, kept apart
-  from letter calibration, ready at 8 presses whatever the letters' readiness). A press within 3.5
+  Space presses alone (`TouchCalibration.SpaceReach`: mean and spread of canonical x, ready at 8
+  presses, whatever is known of the letters). A press within 3.5
   standard deviations costs nothing; beyond, it costs the Gaussian log-likelihood past that
   boundary. All 20 accepted fixes on measured layouts landed within 3.05. Without a press position,
   the key's center stands in.
@@ -95,10 +95,9 @@ Evaluation against the 2026-12-21 pull:
 - **`outcone`, `becone`, `sixcone`** on measured classic: no `c` split ranks first, with or without
   positions, centered or low.
 
-Not covered on the JVM: the Space-press query in `TelemetryStore.computeTouchCalibration` (Android
-SQLite). It sums in SQL (count, sum, sum of squares) through the layout-and-height index. Run by
-hand against the pull it gives 405 classic presses at normal height (mean 5.886, SD 0.423), and it
-takes about 5 ms on the desktop for C16's 955 presses among 100,270 key events.
+The query for the Space presses (`LearningQueries.spacePresses`) sums in SQL (count, sum, sum of
+squares) through the index of layout and height. `scripts/test_learning_queries.py` runs it in real
+SQLite.
 
 Known gaps (Codex audit #1175):
 

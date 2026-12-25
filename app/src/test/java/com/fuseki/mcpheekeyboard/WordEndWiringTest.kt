@@ -86,12 +86,12 @@ class WordEndWiringTest {
             """\b(commitText|commitTextWithUndoClear|replaceAroundCaretVerified|commitPlannedReplacement|rewriteWhole|appendChar)\(|android\.R\.id\.paste\b""",
         )
         val reports = mapOf(
-            "onKeyPress" to "typing.typed(text, canonicalTap)\n",
+            "onKeyPress" to "typing.typed(text, canonicalTap, tapToken)\n",
             "onKeyLongPressCommit" to "typing.typed(charText, canonicalTap, fromPopup = true)\n",
             "handleBoundaryCommit" to "typing.typed(boundaryText, place = null)\n",
             "tryCommitPunctuationWithAutoSpaceRetract" to "typing.typed(text, canonicalTap)\n",
             "handleDelete" to "if (ok) typing.deletedBeforeCaret()\n",
-            "handleWordDelete" to "typing.caretMoved()\n",
+            "handleWordDelete" to "typing.deletedAround(before, after) else typing.caretMoved()\n",
             "handleForwardDelete" to "} else if (deleteSignAfterCaret(ic)) {\n            typing.deletedAfterCaret()\n",
             "revertAutoCorrectState" to "typing.tookBack(state.originalWord, state.correctedWord, atCaret = !keepsEnd)\n",
             "onActiveSuggestionClicked" to "typing.tapped(suggestion.word, trailing)\n",
@@ -107,7 +107,7 @@ class WordEndWiringTest {
             "pasteCurrent" to "repo.primaryClipText()?.let(typing::putIn)\n",
             "onApplyPendingWriterDraft" to "typing.rewritten(pending.editedText)\n",
             "maybeApplyPendingWriterReturn" to "typing.rewritten(pending.editedText)\n",
-            "commitPlannedReplacement" to "if (plan.replacement.isNotEmpty()) typing.rewritten(plan.wordsPutIn)\n",
+            "commitPlannedReplacement" to "if (plan.replacement.isNotEmpty()) typing.rewritten(plan.undoRecord.wordsPutIn)\n",
         )
         val withoutWords = setOf(
             "onCapitalizeActiveWord", // a capital says nothing about the letters
@@ -129,6 +129,39 @@ class WordEndWiringTest {
         }
         assertEquals("moved by the keyboard, and by anyone else", 2, ServiceSource.function("onUpdateSelection").split("typing.caretMoved()\n").size - 1)
         assertInOrder("onStartInput", "if (fieldChanged) {", "typing.startField(", "useBoard(activeDesign)")
+    }
+
+    /** What a tap was meant for is told once the field is known to show the word: after the key that ended it, or after the change of it. */
+    @Test
+    fun theLettersOfAWordAreToldOnceTheFieldShowsIt() {
+        assertEquals(setOf("handleBoundaryCommit"), functionsWith("typing.stays()"))
+        assertInOrder("handleBoundaryCommit", "val boundaryCommitted = ", "if (boundaryCommitted) {\n                typing.stays()\n")
+        val shown = "== TextEditPlanner.ReplacementOutcome.APPLIED) typing.becomes("
+        val changes = mapOf(
+            "handleBoundaryCommit" to "if (autoEdit ${shown}currentWord, candidate.word)\n",
+            "onActiveSuggestionClicked" to "if (editOutcome ${shown}slice.word, suggestion.word)\n",
+            "replacePlannedVerified" to "typing.becomes(plan.undoRecord.wordsTakenOut, plan.undoRecord.wordsPutIn)\n",
+            "undoCurrent" to "if (outcome == EditOutcome.APPLIED) typing.becomes(record.wordsPutIn, record.wordsTakenOut)\n",
+        )
+        assertEquals(changes.keys, functionsWith("typing.becomes("))
+        for ((function, change) in changes) assertTrue(function, change in ServiceSource.function(function))
+        assertInOrder("replacePlannedVerified", "if (outcome != TextEditPlanner.ReplacementOutcome.APPLIED) {", "} else if (plan.replacement.isNotEmpty()) {", "typing.becomes(")
+        assertInOrder("handleWordDelete", "if (edit == TextEditPlanner.ReplacementOutcome.APPLIED) typing.deletedAround(before, after)", "deleted(edit, before = caret - delStart, after = delEnd - caret)", "deleted(edit, before = beforeLen, after = afterLen)")
+    }
+
+    /** By its number in the session, so the session is open before a tap gets one, and what an earlier session counted is forgotten. */
+    @Test
+    fun aLetterGoesToTheRowOfItsTap() {
+        assertInOrder(
+            "onKeyPress", "if (shouldRecordTelemetry() && !telemetrySessionOpen) openTelemetrySessionIfNeeded()",
+            "tapSurvivalTracker.recordCharTap(", "typing.typed(text, canonicalTap, tapToken)", "tapToken = tapToken,",
+        )
+        assertInOrder("openTelemetrySessionIfNeeded", "tapSurvivalTracker.resetSession()", "typing.startSession()", "telemetrySessionToken = ")
+        assertInOrder(
+            "recordMeantLetters", "if (!shouldRecordTelemetry() || !telemetrySessionOpen) return",
+            "telemetryRepository?.markMeantLetters(telemetrySessionToken, letters)",
+        )
+        assertTrue("FieldTyping(::recordMeantLetters, " in ServiceSource.main.resolve("KeyboardService.kt").readText())
     }
 
     /** The places of the keys are those the words are found by, and a change of the layout in the settings works out the row anew. */

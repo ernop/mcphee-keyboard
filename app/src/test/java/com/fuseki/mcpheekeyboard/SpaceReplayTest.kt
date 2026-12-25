@@ -45,7 +45,9 @@ class SpaceReplayTest {
 
     @Serializable
     private class Recording(
-        val boards: List<Board>,
+        val boards: List<RecordedBoard>,
+        /** For each layout and keyboard height, every press that says where its letter is pressed, oldest first. */
+        val pressed: List<List<RecordedPress>>,
         val words: List<Words>,
         /** What the learned model reads, oldest first; a group knows the first ones. */
         val keys: List<Key>,
@@ -59,31 +61,6 @@ class SpaceReplayTest {
         /** Also measure how long each answer takes. */
         val times: Boolean,
     )
-
-    /** The keys of one layout as one build painted them (eval/layout-geometry.json). */
-    @Serializable
-    private class Board(
-        val keys: Map<String, List<Float>>,
-        val mergedGroups: Map<String, String>,
-        val spaceBelowX: Map<String, List<Float>>,
-        val maxLetterRowY: Float,
-        val rowWidth: Float,
-        /** The letter a tap types, for every letter from a to z. */
-        val tapLetters: String,
-    ) {
-        fun geometry(): KeyGeometry {
-            val letters = 'a'..'z'
-            return KeyGeometry(
-                keyX = letters.map { keys.getValue("$it")[0] }.toFloatArray(),
-                keyY = letters.map { keys.getValue("$it")[1] }.toFloatArray(),
-                mergedGroups = letters.map { mergedGroups["$it"].orEmpty() }.toTypedArray(),
-                maxLetterRowY = maxLetterRowY,
-                rowWidth = rowWidth,
-                spaceBelowX = letters.flatMap { spaceBelowX["$it"] ?: listOf(Float.NaN, Float.NaN) }.toFloatArray(),
-                tapLetters = tapLetters.toCharArray(),
-            )
-        }
-    }
 
     /** The words and names known at some time. */
     @Serializable
@@ -130,16 +107,6 @@ class SpaceReplayTest {
     )
 
     @Serializable
-    private class KeyPresses(
-        val ch: String,
-        val count: Int,
-        val sumDx: Double,
-        val sumDy: Double,
-        val sumDxSq: Double,
-        val sumDySq: Double,
-    )
-
-    @Serializable
     private class SpacePresses(val count: Int, val sumX: Double, val sumXSq: Double)
 
     @Serializable
@@ -155,7 +122,11 @@ class SpaceReplayTest {
         val corrections: Int,
         /** By layout, the letters tapped on it so far. */
         val tapped: Map<String, Tapped>,
-        val letterPresses: List<KeyPresses>,
+        /** When the keyboard last read its records, in milliseconds. */
+        val readAt: Long,
+        /** Its layout and height in [Recording.pressed], and how many of the presses there it knows. */
+        val pressedOn: Int,
+        val letterPresses: Int,
         val spacePresses: SpacePresses,
         val typed: List<Typed>,
     )
@@ -333,12 +304,9 @@ class SpaceReplayTest {
             val saved = recording.words[group.words]
             suggester.updateUserLists(saved.words, saved.ignored, saved.contacts)
             forms = PersonalKnowledgeSnapshot(customWords = byKey(saved.words), contactNames = byKey(saved.contacts)).formIndex
-            val calibration = TouchCalibration.buildProfile(
-                group.letterPresses.map {
-                    TouchCalibration.RawKeyAggregate(it.ch.single(), it.count, it.sumDx, it.sumDy, it.sumDxSq, it.sumDySq)
-                },
-            ).copy(spaceReach = group.spacePresses.let { TouchCalibration.buildSpaceReach(it.count, it.sumX, it.sumXSq) })
-            suggester.updateLayoutGeometry(geometries[group.board], calibration)
+            val aims = recording.pressed[group.pressedOn].subList(0, group.letterPresses).learnedAt(group.readAt, geometries[group.board])
+            val spaceReach = group.spacePresses.let { TouchCalibration.buildSpaceReach(it.count, it.sumX, it.sumXSq) }
+            suggester.updateLayoutGeometry(geometries[group.board], TouchCalibration.Profile(aims.aims(), aims.presses, spaceReach = spaceReach))
 
             val boards = group.tapped.mapValues { (_, t) ->
                 PersonalTypingModel.TappedLetters(t.letters.toSet(), t.onMergedKeys.toSet())

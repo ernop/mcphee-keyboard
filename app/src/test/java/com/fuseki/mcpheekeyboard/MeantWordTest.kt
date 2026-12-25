@@ -12,6 +12,7 @@ import com.fuseki.mcpheekeyboard.suggest.WordReading
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import com.fuseki.mcpheekeyboard.ui.Aim
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.serialization.SerializationException
@@ -84,8 +85,8 @@ class MeantWordTest {
         // The o of `world` landed on p, near the edge between the two.
         val pressed = presses("wprld", off = mapOf(1 to SwipePoint(-0.4f, 0.1f)))
         val moved = engine().apply {
-            val o = TouchCalibration.KeyCalibration('o', sampleCount = 500, biasX = 0.3f, biasY = 0f, stdX = 0.3f, widthWeight = 1f)
-            updateLayoutGeometry(classic, TouchCalibration.Profile(mapOf('o' to o), totalSamples = 500, calibratedKeys = 1))
+            val aims = List(26) { Aim.PAINTED.copy(shiftX = if ('a' + it == 'o') 0.03 else 0.0) }
+            updateLayoutGeometry(classic, TouchCalibration.Profile(aims))
         }
         val chances = listOf(tap, moved).map { local ->
             // From where the user presses each key.

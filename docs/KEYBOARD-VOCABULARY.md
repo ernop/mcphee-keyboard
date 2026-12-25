@@ -266,8 +266,9 @@ that file (below).
 **The evidence** (`Evidence` in `MeantWordRule.kt`):
 
 - *The presses* (`TouchChances.kt`, `PressReading.kt`): how likely they are when the letters of this word were meant.
-  Presses spread round the place where the user presses each key, by 2.65% of the board's width across and 15% of a
-  row's height down, on every layout; 2% land anywhere. When the place of a press is not known (the caret was moved,
+  Presses spread round the place where the user presses each key ([its aim point](KEY-BORDERS.md#learning-the-aim-points),
+  the same as for the borders between the keys), by 2.65% of the board's width across and 15% of a row's height down, on
+  every layout; 2% land anywhere. When the place of a press is not known (the caret was moved,
   for example), its key still is: the chance that a press meant for one letter falls on that key, from the same spread,
   takes its part.
 - *Slips*: two letters swapped, a press too many, a letter missed, all of these for each letter typed, and a press for
@@ -459,7 +460,9 @@ The report says how many words were judged by the file and how many by what stoo
 **What the keyboard knew** is only what it could know when the word was typed:
 
 - the words before it, and from the phone's own records what it had learned about words and touches when it last
-  read them (at the start of a session, at most once a minute);
+  read them (at the start of a session, at most once a minute). What each press was meant for is worked out from the
+  recorded typing up to then ([the rule](KEY-BORDERS.md#what-a-press-was-meant-for)), also for builds that did not store
+  it, and the aim points are learned as the phone learns them;
 - the words and names saved or ignored on the phone, each from then on. Without `--phone-words` they are unknown;
 - an import from the computer as of that morning: the text typed on the phone and the words corrected by hand
   until then, and mail from when it was sent. Mail without a time is left out. `overrides.json` keeps no dates,

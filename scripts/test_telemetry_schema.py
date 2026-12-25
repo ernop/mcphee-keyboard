@@ -22,6 +22,7 @@ NEWEST = max(SCHEMAS)
 IN_USE = {
     8: "9b45761765673f0b91574913cb383b9a3ffdaee7371a609ad8f1a65c2ed32c94",
     9: "9f26036219f01136c0f842faf4c7b621e827441c6e5bf2d1b1cf8f65583ca68a",
+    10: "f95830e12ee2a82c89d571f3c15068db56dece30dcda521757112fb7b185eea9",
 }
 
 
@@ -128,6 +129,31 @@ class TelemetrySchemaTest(DatabaseTest):
                         self.assertEqual(old, {name: new[name] for name in old}, table)
                         self.assertTrue(all(value is None for value in added.values()), (table, added))
                 self.assertEqual("ok", db.execute("PRAGMA integrity_check").fetchone()[0])
+
+    def test_a_recorded_tap_gets_the_letter_typed_where_the_word_stayed_as_typed(self):
+        rows = [
+            # event_type, key_label, survived, and the letter it was meant for
+            ("tap", "T", 1, "t"),
+            ("tap", "h", 1, "h"),
+            ("tap", "e", 0, None),
+            ("tap", "e", None, None),
+            ("tap", "'", 1, None),
+            ("tap", "\u00e9", 1, None),
+            ("long_press", "e", 1, None),
+            ("boundary", "a", 1, None),
+        ]
+        for version in SCHEMAS:
+            if version >= 11:
+                continue
+            with self.subTest(version=version):
+                db = self.create(version)
+                db.executemany(
+                    "INSERT INTO key_events (session_id, ts_ms, key_code, event_type, key_label, survived) VALUES (1, 1, 0, ?, ?, ?)",
+                    [row[:3] for row in rows],
+                )
+                upgrade(db)
+                found = db.execute("SELECT event_type, key_label, survived, meant_letter FROM key_events ORDER BY id")
+                self.assertEqual(rows, found.fetchall())
 
     def test_an_upgrade_that_already_happened_changes_nothing(self):
         db = self.create(NEWEST)

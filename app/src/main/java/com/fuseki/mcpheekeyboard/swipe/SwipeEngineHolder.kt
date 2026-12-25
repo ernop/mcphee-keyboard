@@ -53,7 +53,7 @@ internal class SwipeEngineCoordinator<D, S>(
     private var pendingPersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
     private var pendingGeometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY
 
-    /** Presses measured on one geometry say nothing about another, which decodes uncalibrated. */
+    /** Presses measured on one geometry say nothing about another: its keys count as pressed in their painted middles. */
     private val activeTouchProfile: TouchCalibration.Profile
         get() = if (pendingTouchGeometry == pendingGeometry) pendingTouchProfile else TouchCalibration.EMPTY
 
@@ -164,10 +164,7 @@ internal class SwipeEngineCoordinator<D, S>(
         applyWordLists(builtDecoder, builtSuggester)
         applyFormIndex(builtDecoder, pendingKnowledge.formIndex)
         applyGeometry(builtDecoder, builtSuggester, pendingGeometry)
-        val touch = activeTouchProfile
-        if (touch.isReady || touch.spaceReach.isReady || pendingPersonalModel.isReady) {
-            applyPersonalization(builtDecoder, builtSuggester, touch, activePersonalModel)
-        }
+        applyPersonalization(builtDecoder, builtSuggester, activeTouchProfile, activePersonalModel)
         decoder = builtDecoder
         suggester = builtSuggester
         onPublished()

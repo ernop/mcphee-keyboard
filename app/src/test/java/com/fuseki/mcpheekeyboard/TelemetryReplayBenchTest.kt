@@ -7,9 +7,6 @@ import com.fuseki.mcpheekeyboard.swipe.LexiconFilter
 import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
-import com.fuseki.mcpheekeyboard.ui.KeyHitBox
-import com.fuseki.mcpheekeyboard.ui.KeyboardHitTester
-import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,16 +17,15 @@ import java.nio.file.Path
  * Offline A/B replay harness over real exported telemetry (when `-Dmcphee.replay.dir=...` is passed
  * by `eval/run_replay_ab.sh`), plus a deterministic synthetic sanity check when run standalone.
  *
- * Evaluates TWO live models on chronological held-out data:
- * 1. Uniform QWERTY hitboxes vs 2D Voronoi Adaptive Hitboxes (`TouchCalibration.buildVoronoiLayout`)
- *    trained on the first 70% of taps and tested on the held-out last 30%.
- * 2. Real erased-word -> retyped-word recovery rates (Top-1, Top-4, Auto-Commit) of
+ * Evaluates on chronological data:
+ * 1. Real erased-word -> retyped-word recovery rates (Top-1, Top-4, Auto-Commit) of
  *    `TapWordSuggester` on mined backspace episodes.
+ * 2. Real swipes: how often `SwipeDecoder` finds the word that was meant.
  */
 class TelemetryReplayBenchTest {
 
     @Test
-    fun runsChronologicalVoronoiAndTypoRecoveryReplay() {
+    fun runsTypoRecoveryAndSwipeReplay() {
         val replayDirProp = System.getProperty("mcphee.replay.dir")?.takeIf { it.isNotBlank() }
             ?: System.getenv("MCPHEE_REPLAY_DIR")?.takeIf { it.isNotBlank() }
         if (replayDirProp == null) {
@@ -45,7 +41,7 @@ class TelemetryReplayBenchTest {
         val swipesFile = dir.resolve("swipes.tsv")
 
         val trainedProfile = if (Files.isRegularFile(tapsFile)) {
-            evaluateChronologicalTaps(tapsFile)
+            learnedFromEarlyTaps(tapsFile)
         } else {
             TouchCalibration.EMPTY
         }
@@ -57,94 +53,18 @@ class TelemetryReplayBenchTest {
         }
     }
 
-    private fun evaluateChronologicalTaps(tapsFile: Path): TouchCalibration.Profile {
-        val rows = Files.readAllLines(tapsFile).mapNotNull { line ->
+    /** The aim points that the first 70% of the taps give. */
+    private fun learnedFromEarlyTaps(tapsFile: Path): TouchCalibration.Profile {
+        val taps = Files.readAllLines(tapsFile).mapNotNull { line ->
             val parts = line.split('\t')
             if (parts.size < 3 || parts[0].length != 1) return@mapNotNull null
             val ch = parts[0][0].lowercaseChar()
             val cx = parts[1].toFloatOrNull() ?: return@mapNotNull null
             val cy = parts[2].toFloatOrNull() ?: return@mapNotNull null
-            if (ch !in 'a'..'z' || cy > TouchCalibration.SPACEBAR_OUTLIER_Y) return@mapNotNull null
+            if (ch !in 'a'..'z') return@mapNotNull null
             Triple(ch, cx, cy)
         }
-        if (rows.size < 100) return TouchCalibration.EMPTY
-
-        val splitIdx = (rows.size * 0.70).toInt()
-        val train = rows.subList(0, splitIdx)
-        val test = rows.subList(splitIdx, rows.size)
-
-        val profile = TouchCalibration.buildFromSamples(train)
-        assertTrue("Expected ready calibration profile from ${train.size} train taps", profile.isReady)
-
-        // Build Pixel 9 Pro XL geometry (1008px wide, 52dp @ 360dpi = 117px tall, 3dp = 6.75px margin)
-        val qwerty = KeyboardLayout.QWERTY.getRows(includeNumberRow = false)
-        val totalW = 1008f
-        val keyH = 117f
-        val margin = 6.75f
-        var y = margin
-        val baseBoxes = ArrayList<List<TouchCalibration.Box>>()
-        val uniformHitBoxes = ArrayList<List<KeyHitBox>>()
-        for (row in qwerty) {
-            val totalWeight = row.sumOf { it.width.toDouble() }.toFloat()
-            val nonSpacers = row.count { !it.isSpacer }
-            val availW = totalW - margin * (nonSpacers + 1)
-            var x = margin
-            val bRow = ArrayList<TouchCalibration.Box>()
-            val hRow = ArrayList<KeyHitBox>()
-            for (def in row) {
-                val w = (def.width / totalWeight) * availW
-                bRow.add(TouchCalibration.Box(x, y, x + w, y + keyH))
-                hRow.add(KeyHitBox(x, y, x + w, y + keyH, def.isSpacer))
-                x += if (def.isSpacer) w else w + margin
-            }
-            baseBoxes.add(bRow)
-            uniformHitBoxes.add(hRow)
-            y += keyH + margin
-        }
-        val viewH = y
-        val voronoi = TouchCalibration.buildVoronoiLayout(qwerty, baseBoxes, profile, margin)!!
-
-        val qBox = baseBoxes[0][0]
-        val pBox = baseBoxes[0][9]
-        val zBox = baseBoxes[2][1]
-        val unitW = (pBox.centerX - qBox.centerX) / 9f
-        val unitH = (zBox.centerY - qBox.centerY) / 2f
-
-        fun toScreen(cx: Float, cy: Float): Pair<Float, Float> {
-            val px = qBox.centerX + (cx - SwipeGeometry.Q_CANONICAL_X) * unitW
-            val py = qBox.centerY + (cy - SwipeGeometry.Q_CANONICAL_Y) * unitH / SwipeGeometry.ROW_ASPECT
-            return px to py
-        }
-
-        // Evaluate margin-to-intended-center & misclassification rates on held-out 30% taps.
-        var uniformExact = 0
-        var voronoiExact = 0
-        var uniformSumDist = 0.0
-        var voronoiSumDist = 0.0
-        for ((ch, cx, cy) in test) {
-            val (px, py) = toScreen(cx, cy)
-            val (ur, uc) = KeyboardHitTester.findNearestKey(uniformHitBoxes, px, py, viewH, margin)
-            val uCh = qwerty.getOrNull(ur)?.getOrNull(uc)?.label?.firstOrNull()?.lowercaseChar()
-            if (uCh == ch) uniformExact++
-
-            val vHit = TouchCalibration.findVoronoiKey(voronoi, px, py, margin, exactPolygonFirst = true)
-            val vCh = vHit?.let { (r, c) -> qwerty.getOrNull(r)?.getOrNull(c)?.label?.firstOrNull()?.lowercaseChar() }
-            if (vCh == ch) voronoiExact++
-
-            val cell = voronoi.cells.firstOrNull { it.ch == ch }
-            val bBox = cell?.let { baseBoxes[it.rowIndex][it.colIndex] }
-            if (cell != null && bBox != null) {
-                uniformSumDist += kotlin.math.hypot((px - bBox.centerX).toDouble(), (py - bBox.centerY).toDouble()) / unitW
-                voronoiSumDist += kotlin.math.hypot((px - cell.siteX).toDouble(), (py - cell.siteY).toDouble()) / unitW
-            }
-        }
-        val n = test.size.toDouble()
-        println(
-            "=== Offline Replay A/B: Chronological Taps (train=${train.size}, heldOut=${test.size}) ===\n" +
-                "  Uniform QWERTY : hitMatch=${"%.2f".format(100.0 * uniformExact / n)}%  avgDistToCenter=${"%.3f".format(uniformSumDist / n)}u\n" +
-                "  2D Voronoi     : hitMatch=${"%.2f".format(100.0 * voronoiExact / n)}%  avgDistToSite=${"%.3f".format(voronoiSumDist / n)}u",
-        )
-        return profile
+        return learnedFrom(taps.take((taps.size * 0.70).toInt()))
     }
 
     private fun evaluateErasedEpisodes(
@@ -445,11 +365,10 @@ class TelemetryReplayBenchTest {
         val samples = mutableListOf<Triple<Char, Float, Float>>()
         for (ch in 'a'..'z') {
             val idx = ch - 'a'
-            val kx = SwipeGeometry.keyX(idx)
-            val ky = SwipeGeometry.keyY(idx)
+            val kx = SwipeGeometry.DEFAULT_GEOMETRY.keyX(idx)
+            val ky = SwipeGeometry.DEFAULT_GEOMETRY.keyY(idx)
             repeat(20) { samples.add(Triple(ch, kx - 0.12f, ky - 0.15f)) }
         }
-        val profile = TouchCalibration.buildFromSamples(samples)
-        assertTrue(profile.isReady)
+        assertTrue(learnedFrom(samples).aims.all { it.shiftX < 0 && it.shiftY < 0 })
     }
 }

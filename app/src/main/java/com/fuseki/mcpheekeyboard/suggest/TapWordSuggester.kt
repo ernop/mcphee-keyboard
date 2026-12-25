@@ -139,6 +139,7 @@ class TapWordSuggester private constructor(
         val sharedKeyCounts = IntArray(26)
     }
 
+    /** Where the user aims for each letter, in the units of [geometry]: the same aim points as the borders between the keys. */
     private class CalibratedKeyCenters(
         val keyX: FloatArray,
         val keyY: FloatArray,
@@ -149,20 +150,13 @@ class TapWordSuggester private constructor(
     ) {
         companion object {
             fun fromProfile(profile: TouchCalibration.Profile, geometry: KeyGeometry, rule: MeantWordRule): CalibratedKeyCenters {
-                val kx = FloatArray(26) { geometry.keyX(it) }
-                val ky = FloatArray(26) { geometry.keyY(it) }
-                val xw = FloatArray(26) { 1f }
-                if (profile.isReady) {
-                    for (i in 0 until 26) {
-                        // Every letter of a merged key sits where that key is pressed.
-                        val cal = profile.forKey(geometry.mergedGroupOf('a' + i)) ?: continue
-                        kx[i] += cal.biasX
-                        ky[i] += cal.biasY * SwipeGeometry.ROW_ASPECT
-                        // Gentle Gaussian inverse-variance weighting around typical thumb scatter.
-                        val sigma = cal.stdX.coerceIn(0.22f, 0.48f)
-                        val ratio = TYPICAL_PRESS_STD_X / sigma
-                        xw[i] = (0.75f + 0.25f * ratio * ratio).coerceIn(0.75f, 1.35f)
-                    }
+                val aims = profile.aims
+                val kx = FloatArray(26) { (geometry.keyX(it) + aims[it].shiftX * geometry.rowWidth).toFloat() }
+                val ky = FloatArray(26) { (geometry.keyY(it) + aims[it].shiftY * SwipeGeometry.ROW_ASPECT).toFloat() }
+                // Gentle Gaussian inverse-variance weighting around typical thumb scatter.
+                val xw = FloatArray(26) {
+                    val ratio = TYPICAL_PRESS_STD_X / (aims[it].spreadX * geometry.rowWidth).toFloat().coerceIn(0.22f, 0.48f)
+                    (0.75f + 0.25f * ratio * ratio).coerceIn(0.75f, 1.35f)
                 }
                 return CalibratedKeyCenters(kx, ky, xw, geometry, profile.spaceReach, TouchChances(geometry, kx, ky, rule))
             }

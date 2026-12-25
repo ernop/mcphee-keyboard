@@ -20,8 +20,8 @@ import kotlin.math.abs
 class TelemetrySchemaV3Test {
 
     @Test
-    fun telemetrySchemaVersionIsV10AndVacuumVersionCheckWorks() {
-        assertEquals(10, TelemetrySchema.VERSION)
+    fun telemetrySchemaVersionIsV11AndVacuumVersionCheckWorks() {
+        assertEquals(11, TelemetrySchema.VERSION)
         assertTrue(TelemetryStore.supportsVacuumInto("3.42.0"))
         assertTrue(TelemetryStore.supportsVacuumInto("3.27.0"))
         assertTrue(TelemetryStore.supportsVacuumInto("4.0.1"))
@@ -160,23 +160,6 @@ class TelemetrySchemaV3Test {
     }
 
     @Test
-    fun touchCalibrationProfilePreservesGeometryKeyIsolation() {
-        val samples = mutableListOf<Triple<Char, Float, Float>>()
-        val geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.MERGE_06)
-        for (ch in listOf('e', 't', 'a', 'o', 'n')) {
-            val idx = ch - 'a'
-            repeat(15) { samples.add(Triple(ch, geom.keyX(idx) + 0.08f, geom.keyY(idx))) }
-        }
-        val profile = TouchCalibration.buildFromSamples(
-            samples = samples,
-            geometry = geom,
-            geometryKey = "merge_06:normal",
-        )
-        assertTrue(profile.isReady)
-        assertEquals("merge_06:normal", profile.geometryKey)
-    }
-
-    @Test
     fun swipeDecoderAdaptsTemplatesToNonClassicSwipeLayouts() {
         val decoder = SwipeDecoder.fromAssets(
             TestLexiconAssets.en30kText,
@@ -244,19 +227,14 @@ class TelemetrySchemaV3Test {
     }
 
     @Test
-    fun calibrationStatusFormattingHandlesPercentSignsInDesignLabels() {
-        val readyProfile = TouchCalibration.Profile(
-            totalSamples = 1234,
-            calibratedKeys = 24,
-        )
-        for (design in PrefsStore.QwertyDesign.entries) {
-            val status = SettingsActivity.formatCalibrationStatus(
-                design = design,
-                adaptMode = PrefsStore.TouchAdaptMode.VISIBLE,
-                profile = readyProfile,
-            )
-            assertTrue("Missing label for ${design.id}: $status", status.contains(design.label))
-            assertTrue("Missing formatted sample count for ${design.id}: $status", status.contains("1,234"))
+    fun theSettingsSayFromHowManyPressesTheBordersComeAndWhoUsesThem() {
+        val learned = TouchCalibration.Profile(presses = 1234)
+        // Some labels hold a percent sign.
+        for (design in PrefsStore.QwertyDesign.entries) for (mode in PrefsStore.TouchAdaptMode.entries) {
+            val status = SettingsActivity.formatCalibrationStatus(design, mode, learned)
+            assertTrue("${design.id}, ${mode.id}: $status", design.label in status && "1,234 presses" in status && mode.label in status)
+            assertEquals(status, mode == PrefsStore.TouchAdaptMode.OFF, "does not use them" in status)
         }
+        assertEquals("The recorded presses could not be read.", SettingsActivity.formatCalibrationStatus(PrefsStore.QwertyDesign.QWERTY_CLASSIC, PrefsStore.TouchAdaptMode.VISIBLE, null))
     }
 }

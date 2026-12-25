@@ -52,7 +52,7 @@ class FieldTypingTest {
 
     /** A field that shows [text] before the caret and [after] behind it, typed into on [board]. */
     private inner class Field(val engine: TapWordSuggester = eager, var board: KeyGeometry = qwerty, var rules: WordRules = ordinary) {
-        val typing = FieldTyping { engine }
+        val typing = FieldTyping({}) { engine }
         var text = ""
         var after = ""
 
@@ -171,7 +171,7 @@ class FieldTypingTest {
         // Without a row, or with a slow one, Space works it out by itself.
         field.typing.shown = null
         assertEquals(asked.written, field.ask()!!.written)
-        assertNull("not loaded yet", FieldTyping { null }.atEnd(space, "form", "one ", ordinary, emptySet()))
+        assertNull("not loaded yet", FieldTyping({}) { null }.atEnd(space, "form", "one ", ordinary, emptySet()))
     }
 
     @Test
@@ -576,7 +576,7 @@ class FieldTypingTest {
     fun aReplacementPutsInTheWordsItTouches() {
         fun wordsOf(text: String, replaced: String, by: String): String {
             val at = text.indexOf(replaced)
-            return checkNotNull(TextEditPlanner.planReplacement(text, text.length, text.length, at, at + replaced.length, replaced, by)).wordsPutIn
+            return checkNotNull(TextEditPlanner.planReplacement(text, text.length, text.length, at, at + replaced.length, replaced, by)).undoRecord.wordsPutIn
         }
         assertEquals("zorbax,", wordsOf("one zorbux, two", "u", "a"))
         assertEquals("quill form", wordsOf("one house two", "house", "quill form"))

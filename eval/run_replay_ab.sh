@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline chronological A/B replay harness over a pulled mcphee_telemetry.db.
 # Extracts anonymized tap coordinates and erased->retyped word episodes into a temp folder
-# and evaluates them through the REAL compiled Kotlin TouchCalibration & TapWordSuggester.
+# and evaluates them through the REAL compiled Kotlin AimLearning, TapWordSuggester & SwipeDecoder.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,7 +24,7 @@ db_path, out_dir = sys.argv[1], sys.argv[2]
 con = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
 
 # 1. Export chronological surviving letter taps on legacy/standard QWERTY geometries only
-# (prevents non-QWERTY relayouts like R1-R5 or C1-C8 from contaminating classic Voronoi replay).
+# (prevents non-QWERTY relayouts like R1-R5 or C1-C8 from contaminating what is learned for classic).
 taps_path = os.path.join(out_dir, 'taps.tsv')
 key_cols = {r[1] for r in con.execute('PRAGMA table_info(key_events)').fetchall()}
 surv_clause = 'AND (survived IS NULL OR survived = 1)' if 'survived' in key_cols else ''
@@ -294,7 +294,7 @@ MCPHEE_REPLAY_DIR="$TMP_DIR" ./gradlew :app:testDebugUnitTest \
 GRADLE_RC=$?
 set -e
 
-grep -E "=== Offline Replay|Uniform QWERTY|2D Voronoi|Baseline|Personalized|Accepted|Reverted|Top-1|Top-4|Auto-commit|Sample remaining|Recovered|Regressed|BUILD " "$GRADLE_LOG" || true
+grep -E "=== Offline Replay|Baseline|Personalized|Accepted|Reverted|Top-1|Top-4|Auto-commit|Sample remaining|Recovered|Regressed|BUILD " "$GRADLE_LOG" || true
 if [[ "$GRADLE_RC" -ne 0 ]]; then
   echo "ERROR: TelemetryReplayBenchTest failed (exit $GRADLE_RC). Tail of log:" >&2
   tail -n 60 "$GRADLE_LOG" >&2

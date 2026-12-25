@@ -2,7 +2,6 @@ package com.fuseki.mcpheekeyboard.telemetry
 
 import android.content.ContentValues
 import android.content.Context
-import android.database.Cursor
 import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
@@ -20,13 +19,13 @@ import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_TRAINING_KEY_ST
 import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_TRAINING_RESULTS
 import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_TRAINING_RUNS
 import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_UI_EVENTS
+import com.fuseki.mcpheekeyboard.ui.AimLearning
 import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
-import kotlin.math.abs
 
 data class TelemetryStats(
     val sessionCount: Long = 0L,
@@ -170,8 +169,10 @@ data class TrainingKeyStatRecord(
  *
  * Stores raw Layer-A interaction telemetry cleanly decoupled from durable user knowledge:
  * - `typing_sessions`: per-focus/per-config session metadata, stable `message_id`, full active
- *   keyboard configuration (layout, height, number row, touch adaptation, calibration readiness,
- *   haptics, slide, autocorrect, autocap, viewport, orientation, phone tilt), open/close reasons,
+ *   keyboard configuration (layout, height, number row, touch adaptation, haptics, slide,
+ *   autocorrect, autocap, viewport, orientation, phone tilt), whether the aim points had been read
+ *   (`calibration_ready`; before v11 whether there were enough presses for them) and from how many
+ *   presses they come (`calibration_samples`), open/close reasons,
  *   and the `schema_version` it was recorded under (NULL before v6), which says what that session
  *   could record (e.g. `press_cancel` rows need 6). `final_text` is what the field showed last,
  *   border-scrubbed, or the last message the app took out of a field left empty. `entered_text` is
@@ -196,7 +197,11 @@ data class TrainingKeyStatRecord(
  *   went down. `key_changed` is 1 when that was on another key and the finger slid onto this one, 0 when it
  *   was on this key, NULL on a slide trace and before v9. A changed press has no canonical position.
  *   `rule_json` on the row of a key that ended a word (`boundary`, `enter`, and `long_press` for a mark from a
- *   popup) is how the rule decided about that word (`RuleVerdict`); NULL where it was not asked, and before v10
+ *   popup) is how the rule decided about that word (`RuleVerdict`); NULL where it was not asked, and before v10.
+ *   `meant_letter` on the row of a letter tap is the letter it was meant for (a-z): the one in its place in the word
+ *   that stood there when the word ended, or after its last change while the session was open (`MeantLetters`). NULL
+ *   where the word did not end, where another word with more or fewer letters was written for it, and where the letter
+ *   was deleted. Before v11 it is the letter typed where the word stayed as typed (`survived` = 1), else NULL
  * - `correction_events`: every auto-correct, suggestion accept, swipe, voice commit, McPhee fix,
  *   and revert/undo linked causally via `operation_id` and `target_operation_id` with monotonic
  *   timing, real `latency_ms`, active layout/config, and `outcome` / `error_code`: what the field
@@ -517,6 +522,27 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         }
     }
 
+    /** The letters that taps of the session were meant for, by their tokens; null for one that is not known any more. */
+    @Synchronized
+    fun markMeantLetters(sessionId: Long, letters: Map<Int, Char?>) {
+        if (sessionId <= 0L || letters.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for ((token, letter) in letters) {
+                db.update(
+                    TABLE_KEY_EVENTS,
+                    ContentValues().apply { put("meant_letter", letter?.toString()) },
+                    "session_id = ? AND event_type = 'tap' AND tap_token = ?",
+                    arrayOf(sessionId.toString(), token.toString()),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     @Synchronized
     fun insertCorrectionEvent(
         sessionId: Long,
@@ -830,14 +856,13 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
     }
 
     /**
-     * Computes per-key touch bias and scatter from surviving tap telemetry (`key_events`).
-     *
-     * Queries ALL verified surviving taps (`survived = 1`) on the revision of [qwertyDesign] painted
+     * What the recorded presses say about how the user presses the revision of [qwertyDesign] painted
      * now (`geometry_id`, recorded from v7, under any of [KeyboardLayout.recordedGeometryIds]) at
-     * [heightPreset], without arbitrary row cutoffs, in ordinary typing sessions only: Trainer and
-     * playground presses are practice, not where the user types. Every letter tap since v4 carries
-     * a `tap_token`, so taps with an unknown outcome do not count. Neither do presses that began on
-     * another key ([TouchCalibration.wentDownOnItsKey]).
+     * [heightPreset]: the aim points of its letter keys ([AimLearning]) and where Space is pressed.
+     *
+     * Learns from the letter taps of which it is known what they were meant for (`meant_letter`), in the
+     * order of typing, in ordinary typing sessions only: Trainer and playground presses are practice, not
+     * where the user types ([LearningQueries.letterPresses]).
      */
     @Synchronized
     fun computeTouchCalibration(
@@ -845,115 +870,29 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         heightPreset: String,
     ): TouchCalibration.Profile {
         val db = readableDatabase
-        val geometry = KeyboardLayout.computeKeyGeometry(qwertyDesign)
-        val geometryId = KeyboardLayout.geometryId(qwertyDesign)
-        val count = IntArray(26)
-        val sumDx = DoubleArray(26)
-        val sumDy = DoubleArray(26)
-        val sumDxSq = DoubleArray(26)
-        val sumDySq = DoubleArray(26)
-        val outlierY = geometry.spacebarOutlierY
-        val geomKey = TouchCalibration.profileKey(geometryId, heightPreset)
-        // Only presses on the revision of the layout painted now: an earlier revision of the same
-        // design put its keys elsewhere, so its presses would bias these keys' centers.
         val recordedIds = KeyboardLayout.recordedGeometryIds(qwertyDesign)
-        val sameGeometry = (recordedIds + heightPreset).toTypedArray()
-        val sameGeometryWhere = listOf(
-            "k.geometry_id IN (${recordedIds.joinToString(",") { "?" }})",
-            "k.height_preset = ?",
-            learning.organicSession("s"),
-        )
-        val fromOrganicKeyEvents = "FROM $TABLE_KEY_EVENTS k LEFT JOIN $TABLE_SESSIONS s ON s.id = k.session_id"
+        val board = (recordedIds + heightPreset).toTypedArray()
 
-        val whereClauses = ArrayList<String>(10)
-        whereClauses.addAll(sameGeometryWhere)
-        whereClauses.add("k.event_type = 'tap'")
-        whereClauses.add("length(k.key_label) = 1")
-        whereClauses.add("k.canonical_x IS NOT NULL")
-        whereClauses.add("k.canonical_y IS NOT NULL")
-        whereClauses.add("k.survived = 1")
-
-        val sql = """
-            SELECT lower(k.key_label), k.canonical_x, k.canonical_y, $TOUCH_DOWN_COLUMNS
-            $fromOrganicKeyEvents
-            WHERE ${whereClauses.joinToString(" AND ")}
-            ORDER BY k.id ASC
-        """.trimIndent()
-
-        db.rawQuery(sql, sameGeometry).use { cursor ->
+        val aims = AimLearning(KeyboardLayout.computeKeyGeometry(qwertyDesign))
+        var session: Long? = null
+        db.rawQuery(learning.letterPresses(recordedIds.size), board).use { cursor ->
             while (cursor.moveToNext()) {
-                val label = cursor.getString(0) ?: continue
-                if (label.length != 1) continue
-                val ch = label[0]
-                if (ch !in 'a'..'z') continue
-                if (!wentDownOnItsKey(cursor, firstColumn = 3)) continue
-                val cx = cursor.getFloat(1)
-                val cy = cursor.getFloat(2)
-                if (cy > outlierY) continue
-                val idx = ch - 'a'
-                val dx = cx - geometry.keyX(idx)
-                val dy = cy - geometry.keyY(idx)
-                if (abs(dx) > TouchCalibration.MAX_CLEAN_ABS_DX || abs(dy) > TouchCalibration.MAX_CLEAN_ABS_DY) continue
-                count[idx]++
-                sumDx[idx] += dx.toDouble()
-                sumDy[idx] += dy.toDouble()
-                sumDxSq[idx] += dx.toDouble() * dx.toDouble()
-                sumDySq[idx] += dy.toDouble() * dy.toDouble()
+                if (cursor.getLong(0) != session) {
+                    aims.openField()
+                    session = cursor.getLong(0)
+                }
+                aims.add(cursor.getString(1).single(), x = cursor.getDouble(2), y = cursor.getDouble(3))
             }
         }
-
-        val aggregates = ArrayList<TouchCalibration.RawKeyAggregate>(26)
-        for (i in 0 until 26) {
-            if (count[i] > 0) {
-                aggregates.add(
-                    TouchCalibration.RawKeyAggregate(
-                        ch = ('a'.code + i).toChar(),
-                        count = count[i],
-                        sumDx = sumDx[i],
-                        sumDy = sumDy[i],
-                        sumDxSq = sumDxSq[i],
-                        sumDySq = sumDySq[i],
-                    ),
-                )
-            }
+        val spaceReach = db.rawQuery(learning.spacePresses(recordedIds.size), board).use { cursor ->
+            check(cursor.moveToFirst()) { "a count without a row" }
+            TouchCalibration.buildSpaceReach(count = cursor.getInt(0), sumX = cursor.getDouble(1), sumXSq = cursor.getDouble(2))
         }
-        // Space presses, selected apart from letter taps and their filters: where this layout's Space is
-        // pressed. Boundary rows are written before the commit, so they give press positions only.
-        val spaceWhere = sameGeometryWhere + listOf(
-            "k.event_type = 'boundary'",
-            "k.key_code = ${KeyCode.SPACE}",
-            "k.canonical_x IS NOT NULL",
-        )
-        var spaceCount = 0
-        var spaceSumX = 0.0
-        var spaceSumXSq = 0.0
-        db.rawQuery(
-            "SELECT k.canonical_x, $TOUCH_DOWN_COLUMNS $fromOrganicKeyEvents WHERE ${spaceWhere.joinToString(" AND ")}",
-            sameGeometry,
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                if (!wentDownOnItsKey(cursor, firstColumn = 1)) continue
-                val x = cursor.getDouble(0)
-                spaceCount++
-                spaceSumX += x
-                spaceSumXSq += x * x
-            }
-        }
-        val spaceReach = TouchCalibration.buildSpaceReach(count = spaceCount, sumX = spaceSumX, sumXSq = spaceSumXSq)
-        return TouchCalibration.buildProfile(aggregates, geometryKey = geomKey).copy(spaceReach = spaceReach)
-    }
-
-    /** [TouchCalibration.wentDownOnItsKey] for the row at [cursor], whose [TOUCH_DOWN_COLUMNS] start at [firstColumn]. */
-    private fun wentDownOnItsKey(cursor: Cursor, firstColumn: Int): Boolean {
-        fun px(offset: Int): Float? = (firstColumn + offset).let { if (cursor.isNull(it)) null else cursor.getFloat(it) }
-        return TouchCalibration.wentDownOnItsKey(
-            keyChanged = if (cursor.isNull(firstColumn)) null else cursor.getInt(firstColumn) != 0,
-            downX = px(1),
-            downY = px(2),
-            keyCenterX = px(3),
-            keyCenterY = px(4),
-            keyWidthPx = px(5),
-            keyHeightPx = px(6),
+        return TouchCalibration.Profile(
+            aims = aims.aims(),
+            presses = aims.presses,
+            geometryKey = TouchCalibration.profileKey(KeyboardLayout.geometryId(qwertyDesign), heightPreset),
+            spaceReach = spaceReach,
         )
     }
 
@@ -1275,8 +1214,6 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         const val SESSION_ORIGIN_PLAYGROUND = "playground"
         const val SNAPSHOT_DIR_NAME = "telemetry_snapshots"
         private val SNAPSHOT_REQUEST_ID_RE = Regex("^[A-Za-z0-9_-]{8,64}$")
-        private const val TOUCH_DOWN_COLUMNS =
-            "k.key_changed, k.down_x, k.down_y, k.key_center_x, k.key_center_y, k.key_width_px, k.key_height_px"
 
         fun isValidSnapshotRequestId(requestId: String?): Boolean =
             requestId != null && SNAPSHOT_REQUEST_ID_RE.matches(requestId)

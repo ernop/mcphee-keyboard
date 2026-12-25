@@ -124,6 +124,7 @@ class Phone:
             self._add("key_events", **{
                 "session_id": self.session, "ts_ms": self.now, "event_type": kind, "key_label": "" if ch == "<" else ch,
                 "canonical_x": at and at[0] + off[0], "canonical_y": at and at[1] + off[1],
+                "down_x": at and (at[0] + off[0]) / design["rowWidth"] * WIDTH_PX,
                 "key_center_x": at and at[0] / design["rowWidth"] * WIDTH_PX, "kb_width_px": WIDTH_PX,
                 "active_word_before": self._word() or None, "qwerty_design": self.layout,
                 "merged_chars": design["mergedGroups"].get(ch.lower()),
@@ -649,8 +650,12 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
                           {"qwerty_classic": {"letters": "acdeghot", "onMergedKeys": ""}}],
                          [g["tapped"] for g in (first, second, third)])
         self.assertEqual([0, 2, 3], [g["spacePresses"]["count"] for g in (first, second, third)])
-        self.assertEqual([[], ["d", "g", "o"], ["a", "c", "d", "g", "o", "t"]],
-                         [[p["ch"] for p in g["letterPresses"]] for g in (first, second, third)])
+        asked.write(self.folder / "questions.jsonl")
+        with (self.folder / "questions.jsonl").open(encoding="utf-8") as lines:
+            pressed = json.loads(next(lines))["pressed"]
+        # "teh" was taken for "the".
+        self.assertEqual(["", "thedog", "thedogcat"], ["".join(p["meant"][-1]["letter"] for p in pressed[g["pressedOn"]][:g["letterPresses"]])
+                                                       for g in (first, second, third)])
         known = list(asked.words.values())
         self.assertEqual([["word of day 1"], ["glimmerbox", "word of day 1"], ["glimmerbox", "word of day 2"]],
                          [known[g["words"]]["words"] for g in (first, second, third)])
@@ -708,11 +713,129 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         self.assertEqual(["QWERTY", "QWERTY", "ten keys", "other merged"], [c.word.board.family for c in self.rebuild()])
 
     def test_the_width_of_a_layout_is_measured(self):
-        """From the pixels of its keys: older layout files do not state it."""
-        self.phone.open().type("cat ").open(layout="compact_16_astra").type("oak ").open(layout="merge_06").type("cat ", key_center_x=None)
+        """From where the fingers went down: older layout files do not state it, and the middle of a key is recorded as the key
+        was drawn, which is not always where it is painted."""
+        self.phone.open().type("q", key_center_x=35.0).type("p", key_center_x=970.0).type(" ")
+        self.phone.open(layout="compact_16_astra").type("oak ").open(layout="merge_06").type("cat ", down_x=None)
         self.rebuild()
         self.assertEqual({"qwerty_classic": 10.0, "compact_16_astra": 4.878},
                          {board.name: round(width, 3) for board, width in self.boards.width.items()})
+
+
+class TheKeysOfOldBuildsTest(unittest.TestCase):
+    def test_a_build_gets_the_keys_that_it_painted(self):
+        """Most keys have another place since build 58, and only build 62 (b3ceb2b) brought a file that says where. The rows of
+        r2_merged_qwerty as they stand in KeyboardLayout.kt: Del and eight letter keys in the middle, and below them Shift and
+        z·x before the keys that all others are measured by."""
+        for commit, delete, letter, shift, first in (("ff1568e", 1.20, 0.975, 1.15, 0.95), ("0a0c0ed", 1.48, 0.94, 1.05, 0.90),
+                                                     ("b3ceb2b", 1.48, 0.94, 1.05, 0.90)):
+            with self.subTest(commit):
+                keys = replay.Boards._designs(commit)["r2_merged_qwerty"]["keys"]
+                middle = [(delete + letter * (n + 0.5)) / 0.98 for n in range(6)]
+                lowest = [(shift + first) / 0.98 + n + 0.5 for n in range(5)]
+                self.assertEqual([round(x, 3) for x in middle + lowest], [round(keys[ch][0], 3) for ch in "asdfghcvbnm"])
+
+
+class WhatAPressWasMeantForTest(RecordingTest):
+    """The letters that the keyboard stores with the presses (MeantLetters.kt, MeantLettersTest.kt)."""
+
+    def meant(self):
+        """For every letter pressed in the last field, the one it was meant for; `?` where that is unknown."""
+        self.rebuild()
+        return "".join(told[-1][1] or "?" if told else "?" for told in self.told())
+
+    def told(self):
+        """By press, from when on it was known to be meant for which letter."""
+        presses = {c.press.key_id: c.press for c in self.typist.messages[-1].field.chars if c.press}
+        return [presses[number].meant for number in sorted(presses)]
+
+    def test_the_word_that_stands_there_when_it_has_ended(self):
+        for end in (" ", ".", "\n"):
+            self.phone.open().type("Cat" + end)
+            self.assertEqual("cat", self.meant(), repr(end))
+        self.phone.open(build=recorded.ENTER_CHECKS_FROM).type("cat").type("!", event_type="long_press")
+        self.assertEqual("cat", self.meant())
+        self.phone.open().type("the cat")  # the field is left in the middle of the word
+        self.assertEqual("the???", self.meant())
+        self.phone.open().type("ca").type("t", canonical_x=None).type(" ")
+        self.assertEqual("cat", self.meant())
+
+    def test_another_word_letter_by_letter_if_it_has_as_many(self):
+        self.phone.open().type("teh ").corrects("teh", "the")
+        self.assertEqual("the", self.meant())
+        self.phone.open().type("dont ").corrects("dont", "don't")
+        self.assertEqual("dont", self.meant())
+        self.phone.open().type("teh kno alot ").corrects("alot", "a lot")
+        self.assertEqual("tehkno????", self.meant())
+        self.phone.open().type("the kno ").corrects("kno", "know")
+        self.assertEqual("the???", self.meant())
+        # Nobody knows whether the field took the word.
+        self.phone.open().type("teh ").corrects("teh", "the", outcome="unverified")
+        self.assertEqual("???", self.meant())
+
+    def test_a_word_from_the_row(self):
+        self.phone.open().type("hosue").picks("hosue", "house")
+        self.assertEqual("house", self.meant())
+        self.phone.open().type("keybord").picks("keybord", "keyboard")
+        self.assertEqual("???????", self.meant())
+
+    def test_a_word_taken_back(self):
+        self.phone.open().type("teh ").corrects("teh", "the").undoes("the", "teh")
+        self.assertEqual("teh", self.meant())
+        # Space says what was typed and then what it wrote; from the Backspace on it is what was typed again.
+        self.assertEqual([["t"], ["e", "h", "e"], ["h", "e", "h"]], [[letter for _, letter in told] for told in self.told()])
+        space, written, backspace = (ts for ts, _ in self.told()[1])
+        self.assertTrue(space == written < backspace)
+        self.phone.open().type("kno ").corrects("kno", "know").restores("know", "kno")
+        self.assertEqual("kno", self.meant())
+
+    def test_a_word_changed_by_hand_or_by_a_fix(self):
+        # The caret goes back into "cst": its "s" is deleted, an "a" typed for it, and the caret goes on.
+        self.phone.open().type("cst sat ").pauses(caret=2).type("<").type("a").pauses()
+        self.assertEqual("c?tsata", self.meant())
+        self.phone.open().type("cst sat ").pauses(caret=2).type("<").type("a").pauses(caret=3).type(" ")
+        self.assertEqual("c?tsata", self.meant())
+        self.phone.open().type("hosue sat ").fixes("hosue", "house")
+        self.assertEqual("housesat", self.meant())
+        self.phone.open().type("inthe sat ").fixes("inthe", "in the")
+        self.assertEqual("?????sat", self.meant())
+
+    def test_a_deleted_letter_was_meant_for_nothing_known(self):
+        self.phone.open().type("cat <<")
+        self.assertEqual("ca?", self.meant())
+        self.phone.open().type("cat sat ").pauses(caret=4).type("d", event_type="forward_delete").pauses()
+        self.assertEqual("cat?at", self.meant())
+
+    def test_an_earlier_session_keeps_what_was_told_in_it(self):
+        self.phone.open().type("cat te").switches("compact_16_astra").type("n <<<<")
+        # The second session ends "ten" with the "n" alone in its hands, and deletes "en " and the "t".
+        self.assertEqual("cat???", self.meant())
+        self.assertEqual([[], []], self.told()[3:5])
+
+    def test_what_older_builds_took_a_press_for(self):
+        def then(**column):
+            self.phone.open().type("ca", **column)
+            self.rebuild()
+            presses = replay.presses_of(self.recording, self.typist, self.boards)[True]
+            return [press["meant"][0]["letter"] for listed in presses.letters.values() for _, press in listed][-2:]
+
+        self.assertEqual(["c", "a"], then(survived=1))
+        self.assertEqual(["c", "a"], then(survived=None, tap_token=None))  # before the survival was recorded
+        self.phone.con.execute("ALTER TABLE key_events ADD COLUMN meant_letter")
+        self.assertEqual(["x", "x"], then(survived=0, meant_letter="x"))
+        self.phone.con.execute("DELETE FROM key_events")
+        self.assertEqual([], then(survived=1, meant_letter=None))
+
+
+class TheLayoutsOfTheAppTest(RecordingTest):
+    def test_a_layout_is_known_by_the_digest_recorded_with_its_presses(self):
+        astra = DESIGNS["compact_16_astra"]["geometryId"]
+        self.phone.open(layout="compact_16_astra").type("oak ", geometry_id=f"v2:{astra.rsplit(':', 1)[-1]}")
+        self.phone.open(layout="merge_06").type("oak ", geometry_id="g1:0123456789abcdef")  # painted otherwise than it is now
+        self.phone.open(layout="qwerty_classic").type("oak ")  # an older build recorded no digest
+        self.rebuild()
+        self.assertEqual({"compact_16_astra": "compact_16_astra", "merge_06": None, "qwerty_classic": None},
+                         {board.name: self.boards.of_the_app(board) for board in self.boards.width})
 
 
 class TheAnswersTest(unittest.TestCase):
@@ -1015,7 +1138,7 @@ class WholeRunTest(RunTest):
         self.phone.open(layout="compact_16_astra").type("three ")
         self.phone.open(app_package=replay.word_evidence.OWN_PACKAGE).type("four ")
         self.phone.open(git_ref="before the rule", build=190).type("five ")
-        self.phone.open(layout="merge_06").type("six ", key_center_x=None)
+        self.phone.open(layout="merge_06").type("six ", down_x=None)
         self.phone.close()
         _, printed = self.run_script("--json", self.folder / "counts.json")
         # Only a build with the same rule can be compared.

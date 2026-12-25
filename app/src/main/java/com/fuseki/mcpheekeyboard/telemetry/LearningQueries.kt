@@ -3,6 +3,8 @@ package com.fuseki.mcpheekeyboard.telemetry
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.TextSource
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryStore.Companion.SESSION_ORIGIN_ORGANIC
+import com.fuseki.mcpheekeyboard.ui.AimLearning
+import com.fuseki.mcpheekeyboard.ui.KeyCode
 
 /**
  * What calibration, statistics and the personal model read from the recordings: what the user did in
@@ -54,5 +56,54 @@ internal class LearningQueries(private val ownPackage: String) {
         WHERE ((c.before_word IS NOT NULL AND c.after_word IS NOT NULL) OR c.target_operation_id IS NOT NULL)
           AND ${organicSession("s")}
         ORDER BY c.id
+        """.trimIndent()
+
+    /**
+     * Condition: the recorded press in [alias] went down on the key that it typed. A finger that slid over from the
+     * key beside it went down where that one is, and says nothing about the key it ended on. Recorded as
+     * `key_changed` from v9 on; for an older press only a touch-down inside the drawn box of its key shows it.
+     */
+    private fun wentDownOnItsKey(alias: String): String =
+        "CASE WHEN $alias.key_changed IS NOT NULL THEN $alias.key_changed = 0" +
+            " ELSE abs($alias.down_x - $alias.key_center_x) <= $alias.key_width_px / 2" +
+            " AND abs($alias.down_y - $alias.key_center_y) <= $alias.key_height_px / 2 END"
+
+    /**
+     * The letter taps that the aim points are learned from, in the order of typing: of the taps whose meant letter is
+     * known, the newest ones of each letter that can still count. Its arguments are the painted revisions of the
+     * layout (`geometry_id`, as many as [geometries]) and the height of the keyboard: on another revision the keys were
+     * elsewhere, and their presses say nothing about the keys of this one. An index leads to each letter's newest
+     * taps, so it takes no longer when there are more older ones.
+     */
+    fun letterPresses(geometries: Int): String =
+        """
+        WITH board(geometry_id) AS (VALUES ${List(geometries) { "(?)" }.joinToString()}),
+             letter(meant) AS (VALUES ${('a'..'z').joinToString { "('$it')" }})
+        SELECT k.session_id, k.meant_letter, k.canonical_x, k.canonical_y
+        FROM board CROSS JOIN letter CROSS JOIN key_events k ON k.id IN (
+            SELECT p.id
+            FROM key_events p LEFT JOIN typing_sessions s ON s.id = p.session_id
+            WHERE p.geometry_id = board.geometry_id AND p.height_preset = ? AND p.event_type = 'tap'
+              AND p.meant_letter = letter.meant AND p.canonical_x IS NOT NULL AND p.canonical_y IS NOT NULL
+              AND ${wentDownOnItsKey("p")}
+              AND ${organicSession("s")}
+            ORDER BY p.id DESC
+            LIMIT ${AimLearning.PRESSES_THAT_COUNT}
+        )
+        ORDER BY k.id
+        """.trimIndent()
+
+    /**
+     * How many presses of Space there are on the same boards, the sum of their places across and that of the squares.
+     * The row of a Space is written before the Space goes in, so it says only where that was.
+     */
+    fun spacePresses(geometries: Int): String =
+        """
+        SELECT count(*), total(k.canonical_x), total(k.canonical_x * k.canonical_x)
+        FROM key_events k LEFT JOIN typing_sessions s ON s.id = k.session_id
+        WHERE k.geometry_id IN (${List(geometries) { "?" }.joinToString()}) AND k.height_preset = ?
+          AND k.event_type = 'boundary' AND k.key_code = ${KeyCode.SPACE} AND k.canonical_x IS NOT NULL
+          AND ${wentDownOnItsKey("k")}
+          AND ${organicSession("s")}
         """.trimIndent()
 }
