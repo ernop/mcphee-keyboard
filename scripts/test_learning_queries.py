@@ -14,6 +14,7 @@ QUERIES = json.loads((SCHEMA_DIR / "learning-queries.json").read_text())
 
 TEXT_FIELD = 0x20001
 OWN_PACKAGE = "com.fuseki.mcpheekeyboard"
+SPACE_KEY = -3
 
 
 def insert(db, table, **values):
@@ -40,6 +41,15 @@ class LearningQueriesTest(DatabaseTest):
 
     def correction(self, sid, kind, before, after):
         return insert(self.db, "correction_events", session_id=sid, kind=kind, before_word=before, after_word=after)
+
+    def press(self, sid, **values):
+        return insert(self.db, "key_events", session_id=sid, **{
+            "event_type": "tap", "key_code": ord("a"), "meant_letter": "a", "geometry_id": "a board",
+            "height_preset": "normal", "canonical_x": 1.0, "canonical_y": 2.5, "key_changed": 0, **values})
+
+    def presses(self, query):
+        """What the phone reads behind the columns that say where the finger went down."""
+        return [row[7:] for row in self.db.execute(QUERIES[query], ("a board", "normal"))]
 
     def texts(self, *columns):
         """The [columns] of every text the model reads, in its order."""
@@ -118,6 +128,35 @@ class LearningQueriesTest(DatabaseTest):
         self.correction(sid, "auto_correct", None, "the")
         self.assertEqual([row[1:3] for row in self.db.execute(QUERIES["corrections"])], [("teh", "the")] * len(fields))
         self.assertEqual(self.texts("text"), [("the",)] * len(fields))
+
+    def test_aim_points_are_learned_from_taps_with_a_known_letter_in_the_order_of_typing(self):
+        first, second = self.session(), self.session()
+        self.press(first, meant_letter="h", canonical_x=5.0)
+        self.press(second, meant_letter="t", canonical_x=4.0)
+        self.press(first, meant_letter="e", canonical_x=3.0)
+        no_letter_press = {
+            "not known": {"meant_letter": None},
+            "another key": {"event_type": "boundary"},
+            "no place": {"canonical_x": None, "canonical_y": None},
+            "another board": {"geometry_id": "another board"},
+            "before the boards were recorded": {"geometry_id": None},
+            "another height": {"height_preset": "tall"},
+        }
+        for values in no_letter_press.values():
+            self.press(first, **values)
+        self.press(self.session(session_origin="trainer"))
+        self.assertEqual(self.presses("letter_presses"), [
+            (first, "h", 5.0, 2.5), (second, "t", 4.0, 2.5), (first, "e", 3.0, 2.5)])
+
+    def test_the_reach_for_space_is_learned_from_every_space_on_the_board(self):
+        space = {"event_type": "boundary", "key_code": SPACE_KEY, "meant_letter": None}
+        sid = self.session()
+        self.press(sid, **space, canonical_x=4.5)
+        self.press(sid, **{**space, "key_code": ord(".")})
+        self.press(sid, **space, geometry_id="another board")
+        self.press(self.session(session_origin="playground"), **space)
+        self.press(sid)
+        self.assertEqual(self.presses("space_presses"), [(4.5,)])
 
 
 if __name__ == "__main__":

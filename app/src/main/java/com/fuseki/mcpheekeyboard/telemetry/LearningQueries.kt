@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard.telemetry
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.TextSource
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryStore.Companion.SESSION_ORIGIN_ORGANIC
+import com.fuseki.mcpheekeyboard.ui.KeyCode
 
 /**
  * What calibration, statistics and the personal model read from the recordings: what the user did in
@@ -54,5 +55,34 @@ internal class LearningQueries(private val ownPackage: String) {
         WHERE ((c.before_word IS NOT NULL AND c.after_word IS NOT NULL) OR c.target_operation_id IS NOT NULL)
           AND ${organicSession("s")}
         ORDER BY c.id
+        """.trimIndent()
+
+    /**
+     * Every letter tap of which it is known what it was meant for, in the order of typing. Its arguments are the painted
+     * revisions of the layout (`geometry_id`, as many as [geometries]) and the height of the keyboard: on another
+     * revision the keys were elsewhere, and their presses say nothing about the keys of this one.
+     */
+    fun letterPresses(geometries: Int): String = presses(
+        geometries,
+        columns = "k.session_id, k.meant_letter, k.canonical_x, k.canonical_y",
+        which = "k.event_type = 'tap' AND k.meant_letter IS NOT NULL AND k.canonical_x IS NOT NULL AND k.canonical_y IS NOT NULL",
+    ) + "\nORDER BY k.id"
+
+    /** Every press of Space on the same boards. The row of a Space is written before the Space goes in, so it says only where that was. */
+    fun spacePresses(geometries: Int): String = presses(
+        geometries,
+        columns = "k.canonical_x",
+        which = "k.event_type = 'boundary' AND k.key_code = ${KeyCode.SPACE} AND k.canonical_x IS NOT NULL",
+    )
+
+    /** Where the finger went down comes first (`TouchCalibration.wentDownOnItsKey`), then [columns]. */
+    private fun presses(geometries: Int, columns: String, which: String): String =
+        """
+        SELECT k.key_changed, k.down_x, k.down_y, k.key_center_x, k.key_center_y, k.key_width_px, k.key_height_px,
+               $columns
+        FROM key_events k LEFT JOIN typing_sessions s ON s.id = k.session_id
+        WHERE k.geometry_id IN (${List(geometries) { "?" }.joinToString()}) AND k.height_preset = ?
+          AND $which
+          AND ${organicSession("s")}
         """.trimIndent()
 }

@@ -30,7 +30,7 @@ class EnterAfterInsertedTextTest {
     )
 
     /** What becomes of the last word of [text] when Enter sends it, after [happened]; null when it is not even asked. */
-    private fun decided(text: String, happened: FieldTyping.() -> Unit) = FieldTyping { suggester }.run {
+    private fun decided(text: String, happened: FieldTyping.() -> Unit) = FieldTyping({}) { suggester }.run {
         useBoard(board)
         startField("a field")
         happened()

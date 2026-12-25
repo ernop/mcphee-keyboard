@@ -407,7 +407,7 @@ class ReplacementOutcomeTest {
     @Test
     fun aPlannedFixIsAppliedOnlyWhereTheFieldShowsIt() {
         val fix = plan("teh cat sat", 0, 3, "the")
-        assertEquals("teh cat sat", fix.oldText)
+        assertEquals("teh cat sat", fix.undoRecord.textBefore)
         assertEquals(ReplacementOutcome.APPLIED, planned(fix, "the cat sat"))
         assertEquals(ReplacementOutcome.NO_OP, planned(fix, "teh cat sat"))
         assertEquals(ReplacementOutcome.EDITOR_REJECTED, planned(fix, "teh cat sat", committedOk = false))

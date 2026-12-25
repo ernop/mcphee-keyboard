@@ -65,7 +65,8 @@ class TelemetrySchemaParityTest {
             val sql = TelemetrySchema.create.single { it.startsWith("CREATE TABLE $table (") }
             val columns = sql.lines().drop(1).dropLast(1).map { it.trim().substringBefore(' ') }
             val written = Regex("""put\("(\w+)"""").findAll(store.substringAfter("fun $insert(").substringBefore(".insertOrThrow("))
-            assertEquals(columns - "id", written.map { it.groupValues[1] }.toList())
+            // What a tap was meant for is not known before its word has ended.
+            assertEquals(columns - setOf("id", "meant_letter"), written.map { it.groupValues[1] }.toList())
         }
     }
 

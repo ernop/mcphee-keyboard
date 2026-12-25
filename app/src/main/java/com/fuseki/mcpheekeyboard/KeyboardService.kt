@@ -433,7 +433,7 @@ class KeyboardService :
     private var suppressSwipeClearUntilMs: Long = 0L
 
     /** Told of everything that happens to the text, and asked what becomes of the word at the caret. */
-    private val typing = FieldTyping(SwipeEngineHolder::suggesterOrNull)
+    private val typing = FieldTyping(::recordMeantLetters, SwipeEngineHolder::suggesterOrNull)
     private val activeWord: String? get() = typing.shown?.question?.word
     private val activeSuggestions: List<TapSuggestion> get() = typing.shown?.row.orEmpty()
     private var activeSuggestionBinding: TextEditPlanner.ActiveSuggestionBinding? = null
@@ -1285,6 +1285,12 @@ class KeyboardService :
         }
     }
 
+    /** The letters that taps of the open session were meant for, by their tokens; null for one that is not known any more. */
+    private fun recordMeantLetters(letters: Map<Int, Char?>) {
+        if (!shouldRecordTelemetry() || !telemetrySessionOpen) return
+        telemetryRepository?.markMeantLetters(telemetrySessionToken, letters)
+    }
+
     /**
      * What the field shows now. [proveWhole] asks the app more, to know that nothing is hidden.
      * [asked] is what the keyboard had sent when the read was asked for.
@@ -1373,6 +1379,7 @@ class KeyboardService :
         telemetrySessionOpen = true
         currentWordSeq = 1
         tapSurvivalTracker.resetSession()
+        typing.startSession()
         // Opened by a key, the session begins after an edit: what was there before is not known.
         enteredText = EnteredText(startedAt = if (openReason == "lazy") EditMeter.Mark() else editMeter.mark)
         val kbW = keyboardView?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
@@ -1921,15 +1928,17 @@ class KeyboardService :
                 val activeBefore = activeWord
                 val suggsBefore = if (shouldRecordTelemetry()) activeSuggestions.map { it.word } else emptyList()
                 val isWordCharTap = text.length == 1 && TapWordSuggester.isWordChar(text[0])
-                typing.typed(text, canonicalTap)
                 val tapToken = if (isWordCharTap) {
                     keyboardView?.setInActiveTapWord(true)
+                    // The tokens are counted from the opening of the session, so it opens before the tap gets one.
+                    if (shouldRecordTelemetry() && !telemetrySessionOpen) openTelemetrySessionIfNeeded()
                     tapSurvivalTracker.recordCharTap(text[0], keyLetters = tapMetrics?.mergedChars ?: text)
                 } else {
                     keyboardView?.setInActiveTapWord(false)
                     advanceWordBoundary()
                     null
                 }
+                typing.typed(text, canonicalTap, tapToken)
                 val composedChar = if (isWordCharTap && canComposeActiveWord() && !hasSelection) {
                     // A run that starts on a digit, `_` or accented letter (`1990s`) is part of a token, never a word to compose.
                     val canStartFresh = localTypingSynced && !localShadow.hasRun &&
@@ -2433,6 +2442,7 @@ class KeyboardService :
                 isAutoCorrect = false,
             ),
         )
+        if (editOutcome == TextEditPlanner.ReplacementOutcome.APPLIED) typing.becomes(slice.word, suggestion.word)
         if (applied) {
             currentWordSeq++
         }
@@ -5496,6 +5506,7 @@ class KeyboardService :
             if (record.isFullFieldClear) enteredText.onUndo(record.beforeSlice)
             val outcome = editor.undo(record)
             editSession.afterUndo(outcome)
+            if (outcome == EditOutcome.APPLIED) typing.becomes(record.wordsPutIn, record.wordsTakenOut)
             lastAutoCorrectState = null
             recordCorrectionTelemetry(
                 kind = "edit_undone", beforeWord = null, afterWord = null,
@@ -6143,6 +6154,7 @@ class KeyboardService :
                     isAutoCorrect = true,
                 ),
             )
+            if (autoEdit == TextEditPlanner.ReplacementOutcome.APPLIED) typing.becomes(currentWord, candidate.word)
             if (recordTelem) {
                 if (autoApplied && telemetrySessionOpen) {
                     telemetryRepository?.resolveCurrentFeedbackImpression(
@@ -6261,6 +6273,7 @@ class KeyboardService :
         if (currentWord != null) {
             applyTapSurvival(tapSurvivalTracker.onWordCommittedUnchangedIfApplied(boundaryCommitted))
             if (boundaryCommitted) {
+                typing.stays()
                 currentWordSeq++
                 if (boundaryText == " ") {
                     updateRetrospectiveCollisionAfterSpace(
@@ -6672,8 +6685,13 @@ class KeyboardService :
         inputGeneration++
         forgetLastWord()
         val ic = currentInputConnection ?: return
-        typing.caretMoved()
         invalidateLocalTypingState()
+
+        // What the keyboard knows of the typing follows the text: so many characters around the caret are gone, or none.
+        fun deleted(edit: TextEditPlanner.ReplacementOutcome?, before: Int, after: Int) {
+            applyTapSurvival(tapSurvivalTracker.onWordDeletedIfApplied(edit == TextEditPlanner.ReplacementOutcome.APPLIED))
+            if (edit == TextEditPlanner.ReplacementOutcome.APPLIED) typing.deletedAround(before, after) else typing.caretMoved()
+        }
 
         val extracted = readExtractedText(ic)
         val currentText = extracted?.text?.toString()
@@ -6687,7 +6705,7 @@ class KeyboardService :
                 (caret - before) to (caret + after)
             }
             if (delStart == delEnd) {
-                tapSurvivalTracker.clearActiveWord()
+                deleted(edit = null, 0, 0)
                 return
             }
             val deletedSlice = currentText.substring(delStart, delEnd)
@@ -6701,11 +6719,11 @@ class KeyboardService :
                 replacement = "",
                 baseOffset = extracted.startOffset,
             ) ?: run {
-                tapSurvivalTracker.clearActiveWord()
+                deleted(edit = null, 0, 0)
                 return
             }
             val edit = replacePlannedVerified(ic, plan)
-            applyTapSurvival(tapSurvivalTracker.onWordDeletedIfApplied(edit == TextEditPlanner.ReplacementOutcome.APPLIED))
+            deleted(edit, before = caret - delStart, after = delEnd - caret)
             val delOpId = TelemetryIds.newOperationId("wd")
             if (edit.editorAccepted) {
                 currentWordSeq++
@@ -6746,7 +6764,7 @@ class KeyboardService :
             val after = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull().orEmpty()
             val (beforeLen, afterLen) = mode.lengths(before, after)
             if (beforeLen == 0 && afterLen == 0) {
-                tapSurvivalTracker.clearActiveWord()
+                deleted(edit = null, 0, 0)
                 return
             }
 
@@ -6763,7 +6781,7 @@ class KeyboardService :
                     precedingIsFieldStart = readBefore != null && before.length < 64,
                 ),
             )
-            applyTapSurvival(tapSurvivalTracker.onWordDeletedIfApplied(edit == TextEditPlanner.ReplacementOutcome.APPLIED))
+            deleted(edit, before = beforeLen, after = afterLen)
             if (edit.editorAccepted) {
                 currentWordSeq++
             }
@@ -7770,6 +7788,8 @@ class KeyboardService :
         )
         if (outcome != TextEditPlanner.ReplacementOutcome.APPLIED) {
             Log.w(TAG, "PLANNED_REPLACEMENT_NOT_VERIFIED outcome=${outcome.name}")
+        } else if (plan.replacement.isNotEmpty()) {
+            typing.becomes(plan.undoRecord.wordsTakenOut, plan.undoRecord.wordsPutIn)
         }
         if (outcome == TextEditPlanner.ReplacementOutcome.MISMATCH) onUnexpectedText()
         if (outcome.leftTheText) {
@@ -7937,7 +7957,7 @@ class KeyboardService :
             ic.endBatchEdit()
         }
         if (applied) {
-            if (plan.replacement.isNotEmpty()) typing.rewritten(plan.wordsPutIn)
+            if (plan.replacement.isNotEmpty()) typing.rewritten(plan.undoRecord.wordsPutIn)
             // Where the calls left the caret: the planned one if it was set, else after the committed text.
             if (restored) {
                 expectOwnSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)

@@ -29,6 +29,8 @@ class LearningQueriesTest {
                 "organic_session" to JsonPrimitive(queries.organicSession("s")),
                 "field_texts" to JsonPrimitive(queries.fieldTexts),
                 "corrections" to JsonPrimitive(queries.corrections),
+                "letter_presses" to JsonPrimitive(queries.letterPresses(geometries = 1)),
+                "space_presses" to JsonPrimitive(queries.spacePresses(geometries = 1)),
             ),
         )
         val expected = json.encodeToString(JsonElement.serializer(), exported) + "\n"

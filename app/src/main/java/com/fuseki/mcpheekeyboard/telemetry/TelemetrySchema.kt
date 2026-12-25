@@ -8,7 +8,7 @@ package com.fuseki.mcpheekeyboard.telemetry
  * [VERSION] and a new [Step].
  */
 object TelemetrySchema {
-    const val VERSION = 10
+    const val VERSION = 11
 
     const val TABLE_SESSIONS = "typing_sessions"
     const val TABLE_KEY_EVENTS = "key_events"
@@ -134,7 +134,8 @@ object TelemetrySchema {
             cancel_target_code INTEGER,
             geometry_id TEXT,
             key_changed INTEGER,
-            rule_json TEXT
+            rule_json TEXT,
+            meant_letter TEXT
         )
         """.trimIndent(),
         """
@@ -482,6 +483,17 @@ object TelemetrySchema {
             columns = listOf(
                 Column(TABLE_KEY_EVENTS, "rule_json TEXT"),
                 Column(TABLE_CORRECTION_EVENTS, "rule_json TEXT"),
+            ),
+        ),
+        Step(
+            version = 11,
+            // Which letter a tap was meant for. Of earlier rows that is known where the word stayed as typed.
+            columns = listOf(
+                Column(TABLE_KEY_EVENTS, "meant_letter TEXT"),
+            ),
+            statements = listOf(
+                "UPDATE $TABLE_KEY_EVENTS SET meant_letter = lower(key_label) " +
+                    "WHERE event_type = 'tap' AND survived = 1 AND key_label GLOB '[A-Za-z]'",
             ),
         ),
     )

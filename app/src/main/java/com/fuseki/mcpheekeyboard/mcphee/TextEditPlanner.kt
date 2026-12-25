@@ -20,7 +20,21 @@ object TextEditPlanner {
         val restoreCaretEnd: Int,
         val isFullFieldClear: Boolean = false,
         val baseOffset: Int = 0,
-    )
+    ) {
+        /** The text before the edit. */
+        val textBefore: String get() = expectedAfterText.replaceRange(afterStart, afterEnd, beforeSlice)
+
+        /** What the edit took out, with the rest of the words it begins and ends in. */
+        val wordsTakenOut: String get() = wordsAround(textBefore, afterStart, afterStart + beforeSlice.length)
+
+        /** What the edit put in, with the rest of the words it begins and ends in. */
+        val wordsPutIn: String get() = wordsAround(expectedAfterText, afterStart, afterEnd)
+
+        private fun wordsAround(text: String, start: Int, end: Int): String =
+            text.substring(0, start).takeLastWhile { !it.isWhitespace() } +
+                text.substring(start, end) +
+                text.substring(end).takeWhile { !it.isWhitespace() }
+    }
 
     data class PlannedReplacement(
         val selectStart: Int,
@@ -34,19 +48,6 @@ object TextEditPlanner {
         /** Where the edit was planned from, in the whole field. */
         val selectionBefore: Pair<Int, Int>
             get() = undoRecord.baseOffset + undoRecord.restoreCaretStart to undoRecord.baseOffset + undoRecord.restoreCaretEnd
-
-        /** The text the edit was planned on. */
-        val oldText: String
-            get() = newText.replaceRange(undoRecord.afterStart, undoRecord.afterEnd, undoRecord.beforeSlice)
-
-        /** The [replacement] with the rest of the words it begins and ends in. */
-        val wordsPutIn: String
-            get() {
-                val end = selectStart + replacement.length
-                val before = newText.substring(0, selectStart).takeLastWhile { !it.isWhitespace() }
-                val after = newText.substring(end).takeWhile { !it.isWhitespace() }
-                return before + replacement + after
-            }
     }
 
     data class CursorWordContext(
@@ -955,7 +956,7 @@ object TextEditPlanner {
         val unreadable = if (committedOk) ReplacementOutcome.UNREADABLE else ReplacementOutcome.EDITOR_REJECTED
         if (readText == null) return unreadable
         val edit = plan.undoRecord
-        val oldText = plan.oldText
+        val oldText = plan.undoRecord.textBefore
         if (readOffset == edit.baseOffset) {
             val isNew = isNewText(readText, plan.newText, oldText, ignoreCase)
                 ?: isNewText(fromFirstWord(readText), fromFirstWord(plan.newText), fromFirstWord(oldText), ignoreCase)
