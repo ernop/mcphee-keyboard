@@ -53,6 +53,8 @@ data class VoiceSessionSnapshot(
     /** The ones before a past dictation that is shown, the newest first. */
     val before: List<PastDictation> = emptyList(),
     val timing: VoiceTiming? = null,
+    /** How many of the user's words the recognizer got when it was last opened, null when none was. */
+    val listed: WordSources? = null,
     /** It listened in a field whose content may not be stored, or holds words from one. */
     val withheld: Boolean = false,
     /**
@@ -334,6 +336,7 @@ class VoiceDictationController internal constructor(
     private var origin: VoiceDraftOrigin = VoiceDraftOrigin.DICTATED
     private var before: List<PastDictation> = emptyList()
     private var timing: VoiceTiming? = null
+    private var listed: WordSources? = null
     private var startedAtElapsedMs: Long = 0L
 
     /** When the microphone opened in the current recognizer pass; null while it is closed. */
@@ -387,6 +390,7 @@ class VoiceDictationController internal constructor(
         origin = origin,
         before = before,
         timing = timing,
+        listed = listed,
         withheld = withheldOnce || segments.any { it.withheld },
         insertTappedAtMs = insertTappedAtElapsedMs,
     )
@@ -437,6 +441,7 @@ class VoiceDictationController internal constructor(
         origin = held.origin
         before = held.before
         timing = held.timing
+        listed = held.listed
         restartCount = held.restartCount
         withheldOnce = held.withheld
         waitedMs = held.insertTappedAtMs?.let { elapsedMs() - it } ?: 0L
@@ -720,7 +725,7 @@ class VoiceDictationController internal constructor(
         // Without what was said into a field whose content is withheld.
         val said = VoiceTextFormatter.joinSegments(segments).storable?.text.orEmpty()
         val words = if (rec.mayUseInternet) DictationWords() else dictationWords(said)
-        timing = timing?.copy(listed = words.sources)
+        listed = words.sources
         val started = runCatching { rec.startListening(words.list) }
         started.exceptionOrNull()?.let { logError("VOICE_START_FAILED err=${it.javaClass.simpleName}") }
         // The recognizer may already have ended this pass from inside that call.
@@ -945,6 +950,7 @@ class VoiceDictationController internal constructor(
         origin = VoiceDraftOrigin.DICTATED
         before = emptyList()
         timing = null
+        listed = null
         withheldOnce = false
         insertTappedAtElapsedMs = null
         waitedMs = 0L

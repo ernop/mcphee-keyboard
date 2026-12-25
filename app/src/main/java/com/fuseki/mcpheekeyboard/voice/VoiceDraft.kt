@@ -100,8 +100,6 @@ data class VoiceTiming(
      * user ended the dictation. After an error this is not counted: the deck says that dictation stopped.
      */
     val earlyClosedMs: Long = 0L,
-    /** How many of the user's words the recognizer got when it was last opened. */
-    val listed: WordSources? = null,
 )
 
 /** How a dictation ended when it was not inserted. */
@@ -139,10 +137,10 @@ fun VoiceSessionSnapshot.toRecord(
     earlyEnds = timing?.earlyEnds,
     earlyClosedMs = timing?.earlyClosedMs,
     insertMs = insertMs,
-    listedText = timing?.listed?.text,
-    listedMended = timing?.listed?.mended,
-    listedSaved = timing?.listed?.saved,
-    listedLearned = timing?.listed?.learned,
+    listedText = listed?.text,
+    listedMended = listed?.mended,
+    listedSaved = listed?.saved,
+    listedLearned = listed?.learned,
     wordCertainty = draft.words.map { it.certainty },
     wordStartMs = draft.words.map { it.startMs },
     otherReadings = segments.mapNotNull { it.otherReadings }.takeIf { it.isNotEmpty() }?.flatten(),

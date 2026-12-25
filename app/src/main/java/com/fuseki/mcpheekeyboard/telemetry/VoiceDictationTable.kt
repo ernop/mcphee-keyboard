@@ -60,10 +60,10 @@ data class VoiceDictationRecord(
  * - `early_ends`: how often the recognizer stopped listening before the user ended it. `early_closed_ms`: how long the
  *   microphone was closed then, from the end of the speech until the next session opened it or the user ended the
  *   dictation. An end with an error counts in the first only, since the deck says that dictation stopped
+ * - these too are NULL where the times are unknown, as above
  * - `listed_text`, `listed_mended`, `listed_saved`, `listed_learned`: how many of the user's words the recognizer got
  *   when it was last opened (`WordSources`): from the dictation and the field's text, put in for misheard ones, saved,
  *   and learned. All 0 where it got no list, as one that may use the internet. NULL when none was opened
- * - all of these are NULL too where the times are unknown, as above
  * - `insert_ms`: from the tap on Insert until the field was read with the words in it, NULL unless inserted. Where Insert
  *   stopped before that, as for unconfirmed words, the wait after that tap is in it, and the time until the next one not
  * - `word_certainty`: a digit for each word, 1 (least sure) to 5 as the recognizer said, 0 where it said nothing.

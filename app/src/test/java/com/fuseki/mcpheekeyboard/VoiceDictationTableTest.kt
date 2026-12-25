@@ -30,8 +30,9 @@ class VoiceDictationTableTest {
         ),
         timing = VoiceTiming(
             startedAtMs = 1_000L, endedAtMs = 9_000L, listeningMs = 6_000L, firstWordMs = 800L, engine = "test_engine",
-            micOpenMs = 250L, earlyEnds = 2, earlyClosedMs = 640L, listed = WordSources(text = 3, mended = 1, saved = 7, learned = 5),
+            micOpenMs = 250L, earlyEnds = 2, earlyClosedMs = 640L,
         ),
+        listed = WordSources(text = 3, mended = 1, saved = 7, learned = 5),
     )
 
     /** Column name to its SQL type and constraint, as the table is created. */
@@ -93,7 +94,7 @@ class VoiceDictationTableTest {
     @Test
     fun whatIsNotKnownIsNullAndNotZero() {
         // A draft found after a restart: its words are counted, its times are lost.
-        val found = VoiceDictationTable.columns(null, said.copy(timing = null).toRecord("canceled", null, null, null, "mixed_08"))
+        val found = VoiceDictationTable.columns(null, said.copy(timing = null, listed = null).toRecord("canceled", null, null, null, "mixed_08"))
         for (name in listOf(
             "session_id", "started_at_ms", "ended_at_ms", "listening_ms", "first_word_ms", "inserted_at_ms", "engine",
             "mic_open_ms", "early_ends", "early_closed_ms", "insert_ms", "listed_text", "listed_mended", "listed_saved", "listed_learned",

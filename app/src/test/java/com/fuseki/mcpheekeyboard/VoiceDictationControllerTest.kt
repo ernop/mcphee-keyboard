@@ -1458,10 +1458,10 @@ class VoiceDictationControllerTest {
                 micOpenMs = 300,
                 earlyEnds = 1,
                 earlyClosedMs = 120 + 80,
-                listed = WordSources(text = 3, saved = 1),
             ),
             bench.inserted.single().timing,
         )
+        assertEquals("of the last recognizer", WordSources(text = 3, saved = 1), bench.inserted.single().listed)
     }
 
     /** The recognizer closes it when the speaker falls silent, and works on the words after that. */
@@ -1545,10 +1545,8 @@ class VoiceDictationControllerTest {
         assertTrue(failed.controller.start())
         failed.pass(200)
         failed.mic.error(SpeechRecognizer.ERROR_NETWORK)
-        assertEquals(
-            VoiceTiming(startedAtMs = 1_000_000L, engine = "test_engine", listed = WordSources(text = 1, saved = 1)),
-            failed.ended.single().timing,
-        )
+        assertEquals(VoiceTiming(startedAtMs = 1_000_000L, engine = "test_engine"), failed.ended.single().timing)
+        assertEquals("it had got them", WordSources(text = 1, saved = 1), failed.ended.single().listed)
 
         // Listened, and nothing was said: no first word.
         val silent = Bench().listening()
@@ -1578,6 +1576,28 @@ class VoiceDictationControllerTest {
         kept.mic.final("two")
         assertEquals(1_500L, kept.inserted.last().timing!!.listeningMs)
         assertEquals(finished.timing!!.firstWordMs, kept.inserted.last().timing!!.firstWordMs)
+    }
+
+    /** Its times are lost with the beginning, but which words the recognizer got is known. */
+    @Test
+    fun theRowOfADictationThatWentOnSaysHowManyWordsTheRecognizerGot() {
+        val starts = mapOf<String, Bench.() -> Boolean>(
+            "a past one" to { controller.showPast(past("one")) },
+            "a draft after a restart" to { controller.showRecovered(VoiceDraft("one")) },
+        )
+        for ((name, show) in starts) {
+            val bench = Bench()
+            fun row() = VoiceDictationTable.columns(7L, bench.now.toRecord("canceled", null, null, null, "mixed_08"))
+            assertTrue(bench.show())
+            assertNull("$name: no recognizer yet", row()["listed_text"])
+            assertTrue(bench.controller.resume())
+            bench.mic.ready()
+            bench.pass(1_000)
+            bench.mic.segment("two")
+            val columns = row()
+            assertEquals(name, listOf(1L, 0L, 1L, 0L), listOf("listed_text", "listed_mended", "listed_saved", "listed_learned").map(columns::get))
+            for (time in listOf("started_at_ms", "listening_ms", "mic_open_ms", "early_ends", "early_closed_ms", "engine")) assertNull("$name $time", columns[time])
+        }
     }
 
     @Test
