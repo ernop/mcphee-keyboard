@@ -16,7 +16,9 @@ class LetterBoard(
     private val rows: List<List<KeyDef>>,
     private val boxes: List<List<KeyHitBox>>,
     geometry: KeyGeometry,
-    mapper: CanonicalKeyMapper,
+    /** One unit of [geometry] across, and one letter row down, in px ([CanonicalKeyMapper]). */
+    unitW: Float,
+    unitH: Float,
     aims: List<Aim>,
     width: Float,
     private val gapX: Float,
@@ -32,19 +34,19 @@ class LetterBoard(
             val box = boxes[r][c]
             LetterKey(
                 letters = letters,
-                x = (geometry.keyX(letters.first() - 'a') * mapper.unitW).toDouble(),
+                x = (geometry.keyX(letters.first() - 'a') * unitW).toDouble(),
                 y = (box.top + box.bottom) / 2.0,
                 paintedX = (box.left + box.right) / 2.0,
             )
         },
         aims = aims,
         width = width.toDouble(),
-        rowPitch = mapper.unitH.toDouble(),
+        rowPitch = unitH.toDouble(),
         gapX = gapX.toDouble(),
         gapY = gapY.toDouble(),
     )
 
-    private val edgeSlack = mapper.unitW * EDGE_SLACK
+    private val edgeSlack = unitW * EDGE_SLACK
     private val lettersTop = places.minOf { (r, c) -> boxes[r][c].top }
     private val lettersBottom = places.maxOf { (r, c) -> boxes[r][c].bottom }
 

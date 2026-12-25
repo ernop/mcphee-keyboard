@@ -81,6 +81,10 @@ python3 scripts/score-typed-words.py --days 3
 # --truth: the words that were really meant; --against: word by word against another run's --candidates file)
 python3 scripts/replay-space.py --phone-words <copy of the phone's mcphee_personal_knowledge.db>
 
+# Count the letters from a wrong key in the same words: as recorded, and with each setting of Touch Adaptation, whose
+# borders have learned only from what was typed before
+python3 scripts/count-wrong-letters.py --truth <file of meant words>
+
 # Fit the numbers by which Space chooses a word (app/src/main/assets/meant-word-rule.json) to the same words and
 # print how they do on days they do not come from; before that, read docs/KEYBOARD-VOCABULARY.md on fitting again
 python3 scripts/fit-meant-word.py --phone-words <the same> --truth <file of meant words> --later <day>

@@ -22,8 +22,8 @@ class LetterBoardTest {
         for (board in PaintedBoard.everyOne()) {
             // The letters of one key have one aim point.
             fun ofKeys(aims: List<Aim>) = List(26) { aims[board.geometry.keyIndexOf('a' + it)] }
-            check(board, "${board.design.id} of ${board.rows.size} rows, painted", painted)
-            for (seed in 1..4) check(board, "${board.design.id} of ${board.rows.size} rows, aim points $seed", ofKeys(farOff(seed)))
+            check(board, "${board.name}, painted", painted)
+            for (seed in 1..4) check(board, "${board.name}, aim points $seed", ofKeys(farOff(seed)))
         }
     }
 
@@ -32,7 +32,7 @@ class LetterBoardTest {
         for (board in PaintedBoard.everyOne()) {
             val middles = board.rows.indices.filter { r -> board.rows[r].any { it.isLetterKey } }
                 .map { r -> (board.boxes[r].first().top + board.boxes[r].first().bottom) / 2 }
-            for ((above, below) in middles.zipWithNext()) assertEquals(board.design.id, board.mapper.unitH, below - above, 0.01f)
+            for ((above, below) in middles.zipWithNext()) assertEquals(board.name, board.unitH, below - above, 0.01f)
         }
     }
 
@@ -44,7 +44,7 @@ class LetterBoardTest {
                 if (one == other) continue
                 val (a, b) = listOf(one, other).map { (r, c) -> board.boxes[r][c] }
                 val apart = a.right < b.left || b.right < a.left || a.bottom < b.top || b.bottom < a.top
-                assertTrue("${board.design.id}: ${board.key(one).label} and ${board.key(other).label}", apart)
+                assertTrue("${board.name}: ${board.key(one).label} and ${board.key(other).label}", apart)
             }
         }
     }
@@ -102,16 +102,16 @@ class LetterBoardTest {
 
     @Test
     fun aKeyIsDrawnWhereTheUserAimsForIt() {
-        val board = PaintedBoard(PrefsStore.QwertyDesign.QWERTY_CLASSIC)
+        val board = PaintedBoard.of(PrefsStore.QwertyDesign.QWERTY_CLASSIC)
         val still = board.letters(painted).cells()
         val moved = board.letters(List(26) { Aim.PAINTED.copy(shiftX = 0.02, shiftY = -0.15) }).cells()
         val (g, _) = board.rows.indices.firstNotNullOf { r -> board.rows[r].indexOfFirst { it.label == "g" }.takeIf { it >= 0 }?.let { (r to it) to r } }
         val before = still.getValue(g)
         val after = moved.getValue(g)
-        assertEquals(0.02f * board.width, after.middle.x - before.middle.x, 0.5f)
-        assertEquals(-0.15f * board.mapper.unitH, after.middle.y - before.middle.y, 0.5f)
-        assertEquals(0.02f * board.width, after.aim.x - before.aim.x, 0.01f)
-        assertEquals(-0.15f * board.mapper.unitH, after.aim.y - before.aim.y, 0.01f)
+        assertEquals(0.02f * PaintedBoard.WIDTH, after.middle.x - before.middle.x, 0.5f)
+        assertEquals(-0.15f * board.unitH, after.middle.y - before.middle.y, 0.5f)
+        assertEquals(0.02f * PaintedBoard.WIDTH, after.aim.x - before.aim.x, 0.01f)
+        assertEquals(-0.15f * board.unitH, after.aim.y - before.aim.y, 0.01f)
         // One painted gap between two keys, at the border.
         val h = moved.getValue(g.first to g.second + 1)
         assertEquals(PaintedBoard.GAP_X, h.left - after.right, 3f)
@@ -126,10 +126,10 @@ class LetterBoardTest {
                 val row = board.rows[place.first]
                 val boxes = board.boxes[place.first]
                 val letters = row.indices.filter { row[it].isLetterKey }.map { boxes[it] }
-                val slack = board.mapper.unitW * 0.081f
-                assertTrue(board.design.id, cell.left >= letters.first().left - slack && cell.right <= letters.last().right + slack)
+                val slack = board.unitW * 0.081f
+                assertTrue(board.name, cell.left >= letters.first().left - slack && cell.right <= letters.last().right + slack)
                 for (c in 1 until row.lastIndex) if (row[c].isSpacer) {
-                    assertFalse(board.design.id, cell.contains((boxes[c].left + boxes[c].right) / 2, (boxes[c].top + boxes[c].bottom) / 2))
+                    assertFalse(board.name, cell.contains((boxes[c].left + boxes[c].right) / 2, (boxes[c].top + boxes[c].bottom) / 2))
                 }
             }
         }
@@ -138,7 +138,7 @@ class LetterBoardTest {
     @Test
     fun theHintStaysInsideTheKey() {
         for (seed in 0..3) {
-            val board = PaintedBoard(PrefsStore.QwertyDesign.QWERTY_CLASSIC)
+            val board = PaintedBoard.of(PrefsStore.QwertyDesign.QWERTY_CLASSIC)
             for (cell in board.letters(if (seed == 0) painted else farOff(seed)).cells().values) {
                 val corner = cell.hintCorner(hintHeight = 22f, inset = 10f)
                 assertTrue("$corner", corner.x in cell.left..cell.right && corner.y in cell.top..cell.bottom)

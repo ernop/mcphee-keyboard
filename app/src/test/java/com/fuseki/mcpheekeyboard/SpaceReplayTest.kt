@@ -16,7 +16,6 @@ import com.fuseki.mcpheekeyboard.suggest.WordQuestion
 import com.fuseki.mcpheekeyboard.suggest.WordReading
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
-import com.fuseki.mcpheekeyboard.ui.AimLearning
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -46,9 +45,9 @@ class SpaceReplayTest {
 
     @Serializable
     private class Recording(
-        val boards: List<Board>,
+        val boards: List<RecordedBoard>,
         /** For each layout and keyboard height, every press that says where its letter is pressed, oldest first. */
-        val pressed: List<List<LetterPress>>,
+        val pressed: List<List<RecordedPress>>,
         val words: List<Words>,
         /** What the learned model reads, oldest first; a group knows the first ones. */
         val keys: List<Key>,
@@ -62,31 +61,6 @@ class SpaceReplayTest {
         /** Also measure how long each answer takes. */
         val times: Boolean,
     )
-
-    /** The keys of one layout as one build painted them (eval/layout-geometry.json). */
-    @Serializable
-    private class Board(
-        val keys: Map<String, List<Float>>,
-        val mergedGroups: Map<String, String>,
-        val spaceBelowX: Map<String, List<Float>>,
-        val maxLetterRowY: Float,
-        val rowWidth: Float,
-        /** The letter a tap types, for every letter from a to z. */
-        val tapLetters: String,
-    ) {
-        fun geometry(): KeyGeometry {
-            val letters = 'a'..'z'
-            return KeyGeometry(
-                keyX = letters.map { keys.getValue("$it")[0] }.toFloatArray(),
-                keyY = letters.map { keys.getValue("$it")[1] }.toFloatArray(),
-                mergedGroups = letters.map { mergedGroups["$it"].orEmpty() }.toTypedArray(),
-                maxLetterRowY = maxLetterRowY,
-                rowWidth = rowWidth,
-                spaceBelowX = letters.flatMap { spaceBelowX["$it"] ?: listOf(Float.NaN, Float.NaN) }.toFloatArray(),
-                tapLetters = tapLetters.toCharArray(),
-            )
-        }
-    }
 
     /** The words and names known at some time. */
     @Serializable
@@ -132,10 +106,6 @@ class SpaceReplayTest {
         val ts: Long,
     )
 
-    /** Where a finger went down, and the letter that this was meant for. */
-    @Serializable
-    private class LetterPress(val session: Long, val meant: String, val x: Double, val y: Double)
-
     @Serializable
     private class SpacePresses(val count: Int, val sumX: Double, val sumXSq: Double)
 
@@ -152,6 +122,8 @@ class SpaceReplayTest {
         val corrections: Int,
         /** By layout, the letters tapped on it so far. */
         val tapped: Map<String, Tapped>,
+        /** When the keyboard last read its records, in milliseconds. */
+        val readAt: Long,
         /** Its layout and height in [Recording.pressed], and how many of the presses there it knows. */
         val pressedOn: Int,
         val letterPresses: Int,
@@ -332,13 +304,7 @@ class SpaceReplayTest {
             val saved = recording.words[group.words]
             suggester.updateUserLists(saved.words, saved.ignored, saved.contacts)
             forms = PersonalKnowledgeSnapshot(customWords = byKey(saved.words), contactNames = byKey(saved.contacts)).formIndex
-            val aims = AimLearning(geometries[group.board])
-            var session: Long? = null
-            for (press in recording.pressed[group.pressedOn].subList(0, group.letterPresses)) {
-                if (press.session != session) aims.openField()
-                session = press.session
-                aims.add(press.meant.single(), press.x, press.y)
-            }
+            val aims = recording.pressed[group.pressedOn].subList(0, group.letterPresses).learnedAt(group.readAt, geometries[group.board])
             val spaceReach = group.spacePresses.let { TouchCalibration.buildSpaceReach(it.count, it.sumX, it.sumXSq) }
             suggester.updateLayoutGeometry(geometries[group.board], TouchCalibration.Profile(aims.aims(), aims.presses, spaceReach = spaceReach))
 
