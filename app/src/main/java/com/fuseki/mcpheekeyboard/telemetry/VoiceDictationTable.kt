@@ -2,7 +2,7 @@ package com.fuseki.mcpheekeyboard.telemetry
 
 /** One finished dictation in counts and times, never its words. A null is not known, which is not zero. */
 data class VoiceDictationRecord(
-    val operationId: String?,
+    val operationId: String,
     val startedAtMs: Long?,
     val endedAtMs: Long?,
     val listeningMs: Long?,
@@ -34,6 +34,11 @@ data class VoiceDictationRecord(
 /**
  * `voice_dictations`, new in schema v9: one row per dictation, written when it is inserted or ends
  * without that. A past dictation that is shown again and inserted adds none, also one that was cancelled before.
+ * - `operation_id` names the dictation. The `voice_commit` that inserted it has the same one, also when it had been
+ *   closed before that, and its row says how: whether a dictation got into a field is told by that commit. One that
+ *   went on after it was closed has another row with its name, and with all its words. An insert once more of words
+ *   that were inserted already is an operation of its own, without a row. In rows of builds before v11 it is NULL
+ *   unless `outcome` says that this one was inserted
  *
  * Speaking speed in words per minute is `word_count * 60000.0 / listening_ms`.
  * - `listening_ms`: microphone open, summed over every stretch of listening, without the pauses
@@ -43,8 +48,7 @@ data class VoiceDictationRecord(
  *   are unknown: a draft found after a restart, or a past dictation continued, whose words count again
  * - `outcome`: `applied` or `unverified` (inserted, as its `voice_commit` was judged), `canceled` (its
  *   words, if any, are a past dictation then), `no_words` (it stopped before anything was said), or `error`
- *   (recognition failed, and nothing was said); `inserted_at_ms` and `operation_id` (that `voice_commit`)
- *   are NULL unless it was inserted
+ *   (recognition failed, and nothing was said); `inserted_at_ms` is NULL unless it was inserted
  * - the counts describe the words inserted, or on the deck at Cancel; segments removed before that
  *   are not in them. `unconfirmed_words` were shown while speaking and never confirmed
  * - `session_id`: the typing session open when the row was written, NULL when none was
@@ -61,7 +65,8 @@ data class VoiceDictationRecord(
  * - `insert_ms`: from the tap on Insert until the field was read with the words in it, NULL unless inserted
  * - `word_certainty`: a digit for each word, 1 (least sure) to 5 as the recognizer said, 0 where it said nothing.
  *   `word_start_ms`: a JSON array with, for each word, when it began, counted from the start, null where not known.
- *   Words are what spaces separate in the text, which stands in `after_word` of the `voice_commit`
+ *   Words are what spaces separate in the text, which stands in `after_word` of the `voice_commit`: the same words
+ *   unless some were dropped, or spoken in addition, after a cancelled one was shown again
  * - `other_reading_stretches`: how many stretches the recognizer could also read another way; `other_readings`: how
  *   many other ways in all. The readings themselves are not recorded. NULL when it said nothing about them, which
  *   Google's recognizers also do when there are none

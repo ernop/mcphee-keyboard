@@ -284,8 +284,11 @@ def report_press_cancels(
         )
 
 
-def report_dictations(dictations: list[sqlite3.Row], cols: set[str]) -> None:
-    """Dictations in times and counts. What a row lacks is not known, so each figure says how many rows it comes from."""
+def report_dictations(dictations: list[sqlite3.Row], cols: set[str], inserted: set[str]) -> None:
+    """Dictations in times and counts. What a row lacks is not known, so each figure says how many rows it comes from.
+
+    [inserted]: the names (`operation_id`) of those whose words got into a field.
+    """
 
     def known(column: str) -> list:
         return [r[column] for r in dictations if r[column] is not None]
@@ -297,11 +300,15 @@ def report_dictations(dictations: list[sqlite3.Row], cols: set[str]) -> None:
         ms = known(column)
         line(label, ms, lambda: f"med={median(ms):.0f}ms, p95={percentile(ms, 0.95):.0f}ms")
 
+    # One that went on after it was closed has a row for each time, the last with all its words. Before v11 only an inserted one has a name.
+    last_rows = {r["operation_id"] or r["id"]: r for r in dictations}
     outcomes = Counter(r["outcome"] for r in dictations)
     print("\n--- Dictations (v9; from the microphone's opening on since v11) ---")
     print(
-        f"Dictations: {len(dictations)} | outcomes: " + ", ".join(f"{k}={v}" for k, v in outcomes.most_common())
-        + f" | words: {sum(known('word_count'))}, never confirmed: {sum(known('unconfirmed_words'))}"
+        f"Dictations: {len(last_rows)} in {len(dictations)} rows, {len(last_rows.keys() & inserted)} of them in a field in the end"
+        " | rows by outcome: " + ", ".join(f"{k}={v}" for k, v in outcomes.most_common())
+        + f" | words: {sum(r['word_count'] for r in last_rows.values())}"
+        f", never confirmed: {sum(r['unconfirmed_words'] for r in last_rows.values())}"
     )
     times("Listening", "listening_ms")
     times("First words", "first_word_ms")
@@ -874,7 +881,11 @@ def analyze(
         print("  Reasons:", ", ".join(f"{k}={v}" for k, v in rev_reasons.most_common()))
 
     if dictations:
-        report_dictations(dictations, voice_cols)
+        # A cancelled one that was shown again is inserted by a commit with its name, and has no other row.
+        report_dictations(
+            dictations, voice_cols,
+            {r["operation_id"] for r in corr_events if r["kind"] == "voice_commit" and r["outcome"] in ("applied", "unverified")},
+        )
 
     # --- Physical Touch Contact & Phone Posture Summary (v4) ---
     if "touch_angle_rad" in key_cols or "pitch_deg" in key_cols:

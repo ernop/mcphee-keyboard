@@ -1188,6 +1188,45 @@ class VoiceDictationControllerTest {
         }
     }
 
+    /** So that a commit in the recording leads to the rows of its dictation, and an inserted one shown again is another. */
+    @Test
+    fun aDictationKeepsItsNameUntilItIsInserted() {
+        val prefs = FakePrefs()
+        var store = VoiceDraftStore(prefs)
+        fun Bench.row() = VoiceDictationTable.columns(1L, ended.last().toRecord("canceled", null, null, null, "mixed_08"))["operation_id"]
+        val said = Bench().keepIn(store).listening("one", "two")
+        val name = said.now.id
+        said.controller.undoLastSegment()
+        said.controller.cancel()
+        assertEquals(name, said.row())
+
+        // Closed again after it went on: still the same one.
+        store = VoiceDraftStore(prefs)
+        val on = Bench().keepIn(store).last(store)
+        assertTrue(on.controller.resume())
+        on.mic.ready()
+        on.mic.segment("three")
+        on.controller.cancel()
+        assertEquals(name, on.row())
+
+        val shown = Bench().keepIn(store).last(store)
+        assertEquals("one three", shown.text)
+        shown.controller.stop()
+        assertEquals(name, shown.inserted.single().id)
+
+        // That name is taken now, for its earlier states too.
+        for (kept in listOf(store, VoiceDraftStore(prefs))) {
+            assertEquals(listOf("one three", "one", "one two"), kept.pastTexts)
+            assertEquals(1, kept.past.map { it.id }.distinct().size)
+            assertFalse(kept.past.any { it.id == name })
+        }
+        val next = Bench().keepIn(store).listening("four")
+        next.controller.stop()
+        next.mic.final(null)
+        assertFalse(store.past.single().id == next.inserted.single().id)
+        assertFalse(next.inserted.single().id == name)
+    }
+
     /** Fifteen sentences of ten words each. */
     private val longOne = List(15) { s -> List(10) { w -> "W${s * 10 + w}" }.joinToString(" ", postfix = ".") }
 
@@ -1580,12 +1619,12 @@ class VoiceDictationControllerTest {
         assertEquals("Zorbix came late. We waited for Quasnir", finished.draft.text)
         val row = VoiceDictationTable.columns(
             7L,
-            finished.toRecord("applied", null, "voice_1", bench.wallMs, bench.upMs - finished.insertTappedAtMs!!, "mixed_08"),
+            finished.toRecord("applied", null, bench.wallMs, bench.upMs - finished.insertTappedAtMs!!, "mixed_08"),
         )
         assertEquals(
             mapOf(
                 "session_id" to 7L,
-                "operation_id" to "voice_1",
+                "operation_id" to finished.id,
                 "started_at_ms" to 1_000_000L,
                 "ended_at_ms" to 1_066_650L,
                 "listening_ms" to 3_000L + 2_000L + 1_000L,

@@ -145,6 +145,7 @@ import com.fuseki.mcpheekeyboard.voice.VoiceEnd
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
+import com.fuseki.mcpheekeyboard.voice.newDictationId
 import com.fuseki.mcpheekeyboard.voice.toRecord
 import com.fuseki.mcpheekeyboard.writing.WriterHandoff
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
@@ -3753,7 +3754,6 @@ class KeyboardService :
         dictation: VoiceSessionSnapshot,
         outcome: String,
         errorCode: String?,
-        operationId: String? = null,
         insertedAtMs: Long? = null,
         insertMs: Long? = null,
     ) {
@@ -3763,7 +3763,7 @@ class KeyboardService :
         if (dictation.withheld || !shouldRecordTelemetry()) return
         telemetryRepository?.recordVoiceDictation(
             sessionToken = telemetrySessionToken.takeIf { telemetrySessionOpen && it > 0L },
-            dictation = dictation.toRecord(outcome, errorCode, operationId, insertedAtMs, insertMs, effectiveQwertyDesign().id),
+            dictation = dictation.toRecord(outcome, errorCode, insertedAtMs, insertMs, effectiveQwertyDesign().id),
         )
     }
 
@@ -3964,7 +3964,6 @@ class KeyboardService :
         val fieldWithheld = isContentWithheld()
         // Words spoken where nothing is recorded are not recorded here either, like a private clip.
         if (finished.draft.withheld.isNotEmpty() && !fieldWithheld) markSensitivePasteForCurrentField(reason = "withheld_dictation")
-        val operationId = TelemetryIds.newOperationId("voice")
         val inFlightCarets = pendingExpectedSelections.carets()
         refreshJob?.cancel()
         refreshJob = null
@@ -3983,6 +3982,8 @@ class KeyboardService :
         } else {
             TextEditPlanner.ReplacementOutcome.EDITOR_REJECTED
         }
+        val nothingInserted = !accepted || outcome == TextEditPlanner.ReplacementOutcome.NO_OP
+        val operationId = if (nothingInserted) newDictationId() else finished.id
         recordCorrectionTelemetry(
             kind = "voice_commit",
             operationId = operationId,
@@ -3998,9 +3999,7 @@ class KeyboardService :
         if (outcome != TextEditPlanner.ReplacementOutcome.APPLIED) {
             Log.w(TAG, "VOICE_COMMIT_NOT_VERIFIED outcome=${outcome.name} chars=${formatted.length}")
         }
-        if (!accepted || outcome == TextEditPlanner.ReplacementOutcome.NO_OP) {
-            return keepOnDeck("Nothing inserted; dictation kept")
-        }
+        if (nothingInserted) return keepOnDeck("Nothing inserted; dictation kept")
 
         val insertedAtMs = System.currentTimeMillis()
         val insertMs = finished.insertTappedAtMs?.let { SystemClock.uptimeMillis() - it }
@@ -4008,7 +4007,7 @@ class KeyboardService :
         val again = finished.origin == VoiceDraftOrigin.LAST_DICTATION
         val kept = voiceDraftStore.closeInserted(finished.asPast, again, fieldWithheld)
         if (!kept) reportVoiceDraftWriteFailure(deleting = true)
-        recordVoiceDictation(finished, outcome.code, outcome.errorCode, operationId, insertedAtMs, insertMs)
+        recordVoiceDictation(finished, outcome.code, outcome.errorCode, insertedAtMs, insertMs)
         if (outcome == TextEditPlanner.ReplacementOutcome.APPLIED) {
             setUndoRecord(TextEditPlanner.voiceInsertUndo(target, formatted, post), operationId)
             if (formatted.endsWith(" ")) {

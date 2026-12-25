@@ -59,14 +59,14 @@ class VoiceDraftStoreTest {
             assertEquals("no moment without the words in storage", 1, prefs.commits - before)
             for (s in listOf(store, VoiceDraftStore(prefs))) {
                 assertNull(s.draft)
-                assertEquals("with the marks of its unconfirmed words", listOf(PastDictation(marked, "a")), s.past)
+                assertEquals("with the marks of its unconfirmed words", listOf(marked), s.past.map { it.words })
             }
 
             // The next draft changes nothing about them, also when nothing is left of it in the end.
             store.save(VoiceDraft("next"))
             assertTrue(store.closeWithoutInsert(of("b", "")))
             assertNull(VoiceDraftStore(prefs).draft)
-            assertEquals(listOf(PastDictation(marked, "a")), VoiceDraftStore(prefs).past)
+            assertEquals(listOf(marked), VoiceDraftStore(prefs).past.map { it.words })
         }
     }
 
@@ -83,7 +83,7 @@ class VoiceDraftStoreTest {
         store.closeWithoutInsert(of("c", "uh"))
         store.closeWithoutInsert(of("d", "uh"))
         assertTexts("uh", "all of it", "sent")
-        assertEquals(listOf("d", "b", "a"), store.past.map { it.id })
+        assertEquals("the one inserted goes by another name", listOf("d", "b"), store.past.map { it.id }.filter { it in listOf("a", "b", "c", "d") })
 
         // One of them shown again moves in front, inserted or not.
         store.closeWithoutInsert(of("a", "sent"))
@@ -129,7 +129,7 @@ class VoiceDraftStoreTest {
         val code = PastDictation(VoiceDraft("forty two", withheld = listOf(0..8)), "b")
         for (leave in listOf<() -> Boolean>({ store.closeWithoutInsert(code) }, { store.closeInserted(code, again = false, fieldWithheld = true) })) {
             assertTrue(leave())
-            assertEquals(code, store.past.first())
+            assertEquals(code.words, store.past.first().words)
             assertEquals("the others stay", listOf("said before"), stored())
         }
 

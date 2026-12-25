@@ -42,13 +42,16 @@ class VoiceDraftStore internal constructor(private val prefs: SharedPreferences)
     /**
      * [inserted] left the deck for a field. The others make way, except earlier states of the same dictation. They stay
      * when this one is a past one shown [again], and when nothing of it may be stored: with [fieldWithheld], where the
-     * field keeps its content out of storage, that is all of it.
+     * field keeps its content out of storage, that is all of it. Its name now belongs to this insert, so these words
+     * go by another one from here on.
      */
     fun closeInserted(inserted: PastDictation, again: Boolean, fieldWithheld: Boolean): Boolean {
-        val all = inFront(inserted).map {
-            if (fieldWithheld && it.id == inserted.id) it.copy(words = it.words.copy(withheld = listOf(it.words.text.indices))) else it
+        val (own, others) = inFront(inserted).partition { it.id == inserted.id }
+        val id = newDictationId()
+        val kept = own.map { (words) ->
+            PastDictation(if (fieldWithheld) words.copy(withheld = listOf(words.text.indices)) else words, id)
         }
-        return write(null, if (again || all.first().words.storable == null) all else all.filter { it.id == inserted.id })
+        return write(null, if (again || kept.first().words.storable == null) kept + others else kept)
     }
 
     /** Moves a draft that builds 136 to 146 kept in device-protected storage here, then deletes that copy. */

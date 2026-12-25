@@ -62,6 +62,7 @@ data class VoiceDraft(
 /** Words that left the deck, and the name of the dictation they are from ([newDictationId]). */
 data class PastDictation(val words: VoiceDraft, val id: String)
 
+/** A name for a dictation, by which the recording knows it too (`operation_id` in `VoiceDictationTable`). */
 internal fun newDictationId(): String = TelemetryIds.newOperationId("voice")
 
 /** Where the words on the deck come from. */
@@ -116,12 +117,11 @@ enum class VoiceEnd(val code: String) {
 fun VoiceSessionSnapshot.toRecord(
     outcome: String,
     errorCode: String?,
-    operationId: String?,
     insertedAtMs: Long?,
     insertMs: Long?,
     qwertyDesign: String,
 ): VoiceDictationRecord = VoiceDictationRecord(
-    operationId = operationId,
+    operationId = id,
     startedAtMs = timing?.startedAtMs,
     endedAtMs = timing?.endedAtMs,
     listeningMs = timing?.listeningMs,

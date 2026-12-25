@@ -44,7 +44,8 @@ class VoiceServiceWiringTest {
         assertInOrder(after, "readVoiceTargetSnapshot(ic)", "TextEditPlanner.judgeVoiceInsert(target, formatted, post)", "keepOnDeck(", "closeInserted(")
         // Only a refused commit or an unchanged field keeps the words on the deck.
         assertEquals(1, after.count("keepOnDeck("))
-        assertTrue("if (!accepted || outcome == TextEditPlanner.ReplacementOutcome.NO_OP) {" in after)
+        assertTrue("val nothingInserted = !accepted || outcome == TextEditPlanner.ReplacementOutcome.NO_OP" in after)
+        assertTrue("if (nothingInserted) return keepOnDeck(" in after)
     }
 
     @Test
@@ -131,6 +132,21 @@ class VoiceServiceWiringTest {
         assertTrue("if (wordsInDoubt != null) put(\"words_in_doubt\", wordsInDoubt)" in source("telemetry/TelemetryStore.kt"))
     }
 
+    /** VoiceDictationControllerTest: which one that is. An attempt that did nothing is an operation of its own. */
+    @Test
+    fun theCommitThatInsertsADictationHasItsName() {
+        assertInOrder(
+            body("commitVoiceDictation"),
+            "val nothingInserted = !accepted || outcome == TextEditPlanner.ReplacementOutcome.NO_OP",
+            "val operationId = if (nothingInserted) newDictationId() else finished.id",
+            "kind = \"voice_commit\",",
+            "operationId = operationId,",
+            "if (nothingInserted) return keepOnDeck(",
+            "voiceDraftStore.closeInserted(finished.asPast,",
+            "setUndoRecord(TextEditPlanner.voiceInsertUndo(target, formatted, post), operationId)",
+        )
+    }
+
     /** VoiceDictationControllerTest and VoiceDraftStoreTest: such words never reach storage. */
     @Test
     fun wordsSpokenOrInsertedWhereContentIsWithheldAreMarked() {
@@ -196,7 +212,7 @@ class VoiceServiceWiringTest {
             "return keepOnDeck(\"Nothing inserted",
             "val insertedAtMs = System.currentTimeMillis()",
             "val insertMs = finished.insertTappedAtMs?.let { SystemClock.uptimeMillis() - it }",
-            "recordVoiceDictation(finished, outcome.code, outcome.errorCode, operationId, insertedAtMs, insertMs)",
+            "recordVoiceDictation(finished, outcome.code, outcome.errorCode, insertedAtMs, insertMs)",
         )
         assertTrue("the same clock", "private val elapsedMs: () -> Long = SystemClock::uptimeMillis," in source("voice/VoiceDictationController.kt"))
         assertEquals(1, service.count(" recordVoiceDictation(finished,"))
