@@ -14,8 +14,9 @@ import kotlin.math.ln
 /**
  * Pure-Kotlin on-device personal language, proper-noun, collision-preference, and error model
  * trained strictly from the user's own organic typing: the words the keyboard wrote in this phone's
- * fields ([Builder.addKeyEvent]), never a reopened or pasted text around them, plus counts of the
- * words the user wrote in sent mail ([Builder.addTypedElsewhere]).
+ * fields ([Builder.addKeyEvent]), never a reopened or pasted text around them nor what a recognizer
+ * made of the user's speech ([Builder.addDictation]), plus counts of the words the user wrote in
+ * sent mail ([Builder.addTypedElsewhere]).
  *
  * Verified words train unigrams and bigrams. Unknown words (including mixed-case proper nouns like
  * `SpaceX` and hyphenated/alphanumeric terms like `GPT-6`) need three independent sessions, plus
@@ -456,6 +457,11 @@ class PersonalTypingModel private constructor(
         private val dictated = HashMap<Long, HashMap<String, Int>>()
         private val dictations = HashMap<Long, ArrayList<Dictation>>()
 
+        private val savedWords = HashSet<String>()
+
+        /** By dictated word that taught nothing where it stands, the sessions of its texts. */
+        private val dictatedIn = HashMap<String, HashSet<Long>>()
+
         /** What replaced dictated words, by the word in lowercase, the newest last. */
         private val mended = LinkedHashMap<String, String>()
 
@@ -492,11 +498,20 @@ class PersonalTypingModel private constructor(
         /** Text an applied correction of a [WRITTEN_KINDS] kind wrote in session [sessionId]. */
         fun addWrite(sessionId: Long, afterWord: String?) = written.count(sessionId, wordsOf(afterWord))
 
-        /** Text an applied dictation wrote in session [sessionId] between [before] and [after], null where that is not known. */
+        /**
+         * Text an applied dictation wrote in session [sessionId] between [before] and [after], null where that is not known.
+         * The recognizer chose these words, and a misheard one looks like any other. So a word teaches nothing here
+         * unless it is the user's already: saved ([addSavedWords]), or learned from what was typed.
+         */
         fun addDictation(sessionId: Long, text: String?, before: String?, after: String?) {
             val words = wordsOf(text)
             dictated.count(sessionId, words)
             dictations.getOrPut(sessionId) { ArrayList() }.add(Dictation(words, before?.isBlank() == true, after?.isBlank() == true))
+        }
+
+        /** The words the user saved, in lowercase. */
+        fun addSavedWords(words: Set<String>) {
+            savedWords.addAll(words)
         }
 
         private fun wordsOf(fragment: String?): List<String> =
@@ -525,8 +540,8 @@ class PersonalTypingModel private constructor(
         /**
          * A field's text. The phone records the field's whole content, which can hold a reopened
          * document or a paste, so only the words the keyboard wrote in the text's sessions
-         * ([addKeyEvent], [addWrite], [addDictation]) are counted, each as often as it was written; the
-         * others break the text there. Texts are counted at [build].
+         * ([addKeyEvent], [addWrite], and some of [addDictation]) are counted, each as often as it was
+         * written; the others break the text there. Texts are counted at [build].
          */
         fun addSessionText(
             finalText: String?,
@@ -567,9 +582,10 @@ class PersonalTypingModel private constructor(
             val typed = written.vouchFor(tokens, sessions)
             val spoken = dictated.vouchFor(tokens, sessions, unless = typed)
             noteMendedWords(tokens, typed, spoken, sessions)
-            val kept = BooleanArray(tokens.size) { typed[it] || spoken[it] }
-            if (kept.none { it }) return
             val sidKey = pending.sidKey
+            val kept = BooleanArray(tokens.size) { typed[it] || (spoken[it] && tokens[it].lower in savedWords) }
+            for (i in tokens.indices) if (spoken[i] && !kept[i]) dictatedIn.getOrPut(tokens[i].lower) { HashSet() }.add(sidKey)
+            if (kept.none { it }) return
             val fieldCaps = pending.fieldCaps
             val boards = pending.boards
             val seen = HashSet<String>()
@@ -852,9 +868,12 @@ class PersonalTypingModel private constructor(
             for ((tok, evidence) in unknown) {
                 val count = evidence.sessions.size
                 if (count < TEXTS_TO_LEARN || tok in manuallyCorrected || count <= (keptAutoCorrections[tok] ?: 0)) continue
-                unigramCounts[tok] = count
-                totalTokens += count
-                if (evidence.contexts.size > 1 || tok in restored) {
+                val isLearned = evidence.contexts.size > 1 || tok in restored
+                // Once learned from typing, the word is the user's where it was dictated too.
+                val uses = if (isLearned) (evidence.sessions + dictatedIn[tok].orEmpty()).size else count
+                unigramCounts[tok] = uses
+                totalTokens += uses
+                if (isLearned) {
                     learned.add(tok)
                     pairAccepts.remove(tok)
                     val bestForm = selectCanonicalSurface(tok, evidence.surfaceCounts)
@@ -948,18 +967,18 @@ class PersonalTypingModel private constructor(
         private const val MAX_COLLISION_PREF_BITS = 3.2f
         private const val MIN_COLLISION_WEIGHT = 1.5
         /**
-         * Corrections whose `after_word` is text the keyboard wrote into the field. A whole-field fix
-         * records only the start of the field, and an undo no text, so neither is one.
+         * Corrections whose `after_word` is text the keyboard wrote into the field for what the user pressed. A
+         * whole-field fix records only the start of the field, and an undo no text, so neither is one.
          * `scripts/backfill-personal-dict.py` reads the same list.
          */
         val WRITTEN_KINDS = listOf(
             "auto_correct", "auto_correct_reverted", "tap_suggestion_accepted", "swipe_commit", "swipe_reverted",
             "swipe_alt_accepted", "backward_fix_accepted", "backward_alt_accepted", "suggestion_reverted",
             "next_word_accepted", "issue_chip_accepted", "panel_fix_accepted", "word_capitalized",
-            "capitalize_reverted", "cross_space_merge", "synonym_chosen", "synonym_ai_chosen", "voice_commit",
+            "capitalize_reverted", "cross_space_merge", "synonym_chosen", "synonym_ai_chosen",
         )
 
-        /** The one of them whose words the recognizer chose, not the user. */
+        /** What a dictation wrote ([Builder.addDictation]). */
         const val DICTATED_KIND = "voice_commit"
 
         /**

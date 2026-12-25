@@ -101,9 +101,9 @@ class SpaceReplayTest {
     @Serializable
     private class Key(val session: Long, val type: String, val label: String?, val word: String?)
 
-    /** A word that a correction wrote. */
+    /** A word that a correction wrote, or the words of a dictation. */
     @Serializable
-    private class Write(val session: Long, val word: String)
+    private class Write(val session: Long, val word: String, val dictated: Boolean = false)
 
     @Serializable
     private class Text(
@@ -344,9 +344,12 @@ class SpaceReplayTest {
                 PersonalTypingModel.TappedLetters(t.letters.toSet(), t.onMergedKeys.toSet())
             }
             val builder = PersonalTypingModel.Builder(suggester::isVerifiedWord)
+            builder.addSavedWords(byKey(saved.words).keys)
             builder.addTypedElsewhere(saved.counts)
             for (k in recording.keys.subList(0, group.keys)) builder.addKeyEvent(k.session, k.type, k.label, k.word)
-            for (w in recording.writes.subList(0, group.writes)) builder.addWrite(w.session, w.word)
+            for (w in recording.writes.subList(0, group.writes)) {
+                if (w.dictated) builder.addDictation(w.session, w.word, before = null, after = null) else builder.addWrite(w.session, w.word)
+            }
             for (t in recording.texts.subList(0, group.texts)) {
                 builder.addSessionText(
                     t.text, sessionId = t.session, source = t.source, messageId = t.message,

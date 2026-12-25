@@ -5685,6 +5685,7 @@ class KeyboardService :
                             ignoredWords = knowledge.ignoredWords,
                             contactNames = knowledge.contactNames.values,
                         ),
+                        savedWords = knowledge.customWords.keys,
                         typedElsewhere = knowledge.typedCounts,
                     )
                 } catch (ce: CancellationException) {

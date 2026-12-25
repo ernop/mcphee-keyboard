@@ -960,15 +960,18 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
     /**
      * Trains a local-only [PersonalTypingModel] from the words the keyboard wrote and from ALL
      * causally linked `correction_events` (no silent row cap). Text that was already in a field, or
-     * that an app wrote, teaches nothing ([LearningQueries.fieldTexts]).
+     * that an app wrote, teaches nothing ([LearningQueries.fieldTexts]), and dictated text only the
+     * words that are the user's already ([PersonalTypingModel.Builder.addDictation]).
      */
     @Synchronized
     fun computePersonalTypingModel(
         isVerifiedWord: (String) -> Boolean,
+        savedWords: Set<String>,
         typedElsewhere: TypedCounts,
     ): PersonalTypingModel {
         val db = readableDatabase
         val builder = PersonalTypingModel.Builder(isVerifiedWord)
+        builder.addSavedWords(savedWords)
         builder.addTypedElsewhere(typedElsewhere)
         val boards = tappedLettersByBoard(db)
 
@@ -993,18 +996,18 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
                 )
             }
         }
-        val writtenKinds = PersonalTypingModel.WRITTEN_KINDS.joinToString(",") { "?" }
+        val textKinds = PersonalTypingModel.WRITTEN_KINDS + PersonalTypingModel.DICTATED_KIND
         db.rawQuery(
             """
             SELECT c.session_id, c.after_word, c.kind, c.context_before, c.context_after
             FROM $TABLE_CORRECTION_EVENTS c JOIN $TABLE_SESSIONS s ON s.id = c.session_id
             WHERE c.after_word IS NOT NULL
               AND COALESCE(c.outcome, 'applied') = 'applied'
-              AND c.kind IN ($writtenKinds)
+              AND c.kind IN (${textKinds.joinToString(",") { "?" }})
               AND ${learning.organicSession("s")}
             ORDER BY c.id
             """.trimIndent(),
-            PersonalTypingModel.WRITTEN_KINDS.toTypedArray(),
+            textKinds.toTypedArray(),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val sessionId = cursor.getLong(0)

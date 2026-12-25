@@ -174,6 +174,9 @@ suggestion row, and shows notices and errors on its status line.
 - **Words put in for dictated ones** are read from the recording (`PersonalTypingModel.mendedWords`): what stands
   between two dictated words where others are gone, whether typed, picked or made by changing letters. The model is
   built again as soon as such a text is recorded, so the next dictation knows them.
+- **Learning:** dictated words teach the keyboard nothing, because the recognizer chose them and may have misheard.
+  The exceptions are words that are the user's already, saved or learned from typing, and what the user typed or
+  picked in the place of a dictated word ([KEYBOARD-VOCABULARY.md](KEYBOARD-VOCABULARY.md)).
 - **What it knows about each word:** from Android 14 on the recognizer is asked how sure it is of each word, from 1
   to 5, and when the word began. A finished piece can also say which stretches of it could be read another way
   (`HeardSpeech.kt`). The deck shows none of this. What the recognizer does not say is unknown, which is neither

@@ -312,7 +312,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
                 (1, 10, "typed here", "a"),
                 # A reopened document: only the word typed into it counts, and the text breaks there.
                 (2, 20, "a long document opened again", "b", "long "),
-                # Swipes and dictation write without letter presses; dictation's record names the word before it.
+                # Swipes write without letter presses, and so does dictation, whose words the recognizer chose.
                 (3, 30, "hello swiped and dictated words", "c", "hello "),
                 # Typing erased, then a paste: the erased words vouch for nothing.
                 (4, 35, "pasted text", "f", "gone\b\b\b\b"),
@@ -324,11 +324,11 @@ class BackfillPersonalDictTest(unittest.TestCase):
                              (4, "voice_commit", "gone", "pasted text", "unverified")])
             docs, left_out = mod.mine_phone_telemetry(db)
         self.assertEqual([["typed", "here"], [None, "long", None, None, None],
-                          ["hello", "swiped", "and", "dictated", "words"]], [typed.doc[1] for typed in docs])
+                          ["hello", "swiped", None, None, None]], [typed.doc[1] for typed in docs])
         self.assertEqual({"no_session": {"texts": 1, "words": 4}, "practice_or_number_field": {"texts": 2, "words": 6},
                           "spans_the_window": {"texts": 0, "words": 0},
                           "nothing_the_keyboard_wrote": {"texts": 1, "words": 2},
-                          "words_the_keyboard_did_not_write": {"texts": 1, "words": 4}}, left_out)
+                          "words_the_keyboard_did_not_write": {"texts": 2, "words": 7}}, left_out)
 
     def test_sessions_of_schema_9_count_what_was_typed_in_them_once(self):
         """In the phone's own tables, with the rows the app writes when a message is sent and when a session ends."""

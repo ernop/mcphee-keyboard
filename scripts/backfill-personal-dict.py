@@ -456,13 +456,14 @@ class TypedDoc(NamedTuple):
 Window = Tuple[int, int]
 ALL_TIME: Window = (0, 2**62)
 
-# Corrections whose `after_word` is text the keyboard wrote into the field. A whole-field fix
-# records only the start of the field, and an undo no text, so neither is one. The phone's model
+# Corrections whose `after_word` is text the keyboard wrote into the field for what the user pressed. A
+# whole-field fix records only the start of the field, and an undo no text, so neither is one. Nor is
+# dictation: the recognizer chose its words, and a misheard one looks like any other. The phone's model
 # reads the same list (`PersonalTypingModel.WRITTEN_KINDS`).
 WRITTEN_KINDS = ("auto_correct", "auto_correct_reverted", "tap_suggestion_accepted", "swipe_commit", "swipe_reverted",
                  "swipe_alt_accepted", "backward_fix_accepted", "backward_alt_accepted", "suggestion_reverted",
                  "next_word_accepted", "issue_chip_accepted", "panel_fix_accepted", "word_capitalized",
-                 "capitalize_reverted", "cross_space_merge", "synonym_chosen", "synonym_ai_chosen", "voice_commit")
+                 "capitalize_reverted", "cross_space_merge", "synonym_chosen", "synonym_ai_chosen")
 
 # Key events that type or erase one character before the caret, each with the editor's word before
 # the caret as the keyboard last knew it (`active_word_before`); key events that change the field or
@@ -598,8 +599,8 @@ class TypedTokens:
 
 
 def written_words(con: sqlite3.Connection) -> Dict[int, Counter[str]]:
-    """Per phone session, how many times the keyboard itself wrote each word: the tokens its presses
-    typed (`TypedTokens`), and what corrections, swipes and dictation wrote."""
+    """Per phone session, how many times the keyboard itself wrote each word for the user: the tokens its
+    presses typed (`TypedTokens`), and what corrections and swipes wrote."""
     out: Dict[int, Counter[str]] = collections.defaultdict(collections.Counter)
     typed: Dict[int, TypedTokens] = {}
     events = PRESS_EVENTS + EDIT_EVENTS + DOUBT_EVENTS
