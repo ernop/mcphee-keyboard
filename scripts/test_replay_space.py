@@ -553,6 +553,16 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
                                  [(word.typed, [(press.x is not None, press.typed) for press in word.held])
                                   for word in self.typist.messages[-1].words])
 
+    def test_the_letters_of_a_word_read_in_front_of_others_are_known(self):
+        # Older builds still had it alone as the word at the caret when the Space behind it had just been deleted.
+        self.phone.open().type("we met  house ").pauses(caret=7).type("teh").type("x", event_type="forward_delete")
+        self.phone.before, self.phone.after = "we met teh", "house "
+        self.phone.type(" ", step=300)
+        self.rebuild()
+        self.assertEqual([("teh", [(True, True)] * 3)],
+                         [(word.typed, [(press.x is not None, press.typed) for press in word.held])
+                          for word in self.typist.messages[-1].words[3:]])
+
     def test_what_was_not_known_of_a_letter_is_added_the_next_time(self):
         self.phone.open().type("see ").pauses(text="see lett", caret=8).type("er ").type("letter ").pauses(caret=10).type(" ")
         self.rebuild()

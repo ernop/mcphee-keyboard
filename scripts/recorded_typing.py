@@ -813,7 +813,7 @@ class Typist:
             return active
         self.drop_attempt("the text was changed by something else")
         self.correct_word(self.field.run_before() + self.field.run_after(), shown, ts)
-        self.buffer.clear()
+        self.buffer.resume(shown, len(shown))
         return self.field.active_word()
 
     def stands_alone(self, shown: Optional[str]) -> bool:
