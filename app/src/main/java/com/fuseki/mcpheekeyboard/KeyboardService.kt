@@ -97,6 +97,7 @@ import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.mcphee.UnexpectedSelectionLog
 import com.fuseki.mcpheekeyboard.mcphee.WordDeleteMode
 import com.fuseki.mcpheekeyboard.mcphee.WordEnd
+import com.fuseki.mcpheekeyboard.mcphee.resolveShiftUpLevel
 import com.fuseki.mcpheekeyboard.suggest.FieldTyping
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.RuleVerdict
@@ -1933,7 +1934,18 @@ class KeyboardService :
             inputGeneration++
             feedbackLatency.onInput(tapMetrics?.downTsMs ?: SystemClock.uptimeMillis())
         }
-        if (handleNavKey(ic, keyCode, canonicalTap, tapMetrics)) return
+        val upLeveledCode = resolveShiftUpLevel(
+            keyCode = keyCode,
+            isManuallyShifted = shiftState.isManuallyShifted,
+            shiftUpLevelsArrows = prefsStore.shiftUpLevelsArrows,
+            shiftUpLevelsDelete = prefsStore.shiftUpLevelsDelete,
+        )
+        val effectiveKeyCode = upLeveledCode ?: keyCode
+        if (upLeveledCode != null) {
+            shiftState.onShiftUpLevelAction(consumeOneShot = true)
+            updateShiftDisplay()
+        }
+        if (handleNavKey(ic, effectiveKeyCode, canonicalTap, tapMetrics)) return
         when (keyCode) {
             KeyCode.DELETE -> {
                 clearAutoInsertedSpace()
@@ -3849,6 +3861,39 @@ class KeyboardService :
         val next = !prefsStore.alwaysUppercaseKeys
         prefsStore.alwaysUppercaseKeys = next
         recordUiTelemetry("layout_changer_always_caps", if (next) "enable" else "disable")
+    }
+
+    override fun onToggleCenterDot() {
+        val next = !prefsStore.centerDotEnabled
+        prefsStore.centerDotEnabled = next
+        recordUiTelemetry("layout_changer_center_dot", if (next) "enable" else "disable")
+    }
+
+    override fun onAdjustToolRowHeight(deltaDp: Int) {
+        val board = prefsStore.qwertyDesign.board
+        val current = board?.toolRowDp?.takeIf { it > 0 } ?: prefsStore.toolRowHeightDp
+        val next = (current + deltaDp).coerceIn(
+            com.fuseki.mcpheekeyboard.board.FreeBoard.MIN_TOOL_ROW_DP,
+            com.fuseki.mcpheekeyboard.board.FreeBoard.MAX_TOOL_ROW_DP,
+        )
+        if (next == current) return
+        if (board != null && board.toolRowDp > 0) {
+            prefsStore.addBoard(board.copy(toolRowDp = if (next == com.fuseki.mcpheekeyboard.board.FreeBoard.DEFAULT_TOOL_ROW_DP) 0 else next))
+        }
+        prefsStore.toolRowHeightDp = next
+        recordUiTelemetry("layout_changer_tool_row_height", "select", settingSummary = "${next}dp")
+    }
+
+    override fun onToggleShiftUpLevelsArrows() {
+        val next = !prefsStore.shiftUpLevelsArrows
+        prefsStore.shiftUpLevelsArrows = next
+        recordUiTelemetry("layout_changer_shift_arrows", if (next) "enable" else "disable")
+    }
+
+    override fun onToggleShiftUpLevelsDelete() {
+        val next = !prefsStore.shiftUpLevelsDelete
+        prefsStore.shiftUpLevelsDelete = next
+        recordUiTelemetry("layout_changer_shift_delete", if (next) "enable" else "disable")
     }
 
     override fun onToggleSlideTyping() {
@@ -5832,6 +5877,11 @@ class KeyboardService :
             setVowelAccentEnabled(prefsStore.vowelAccentEnabled)
             setMuteRareLetters(prefsStore.muteRareLetters)
             setAlwaysUppercaseKeys(prefsStore.alwaysUppercaseKeys)
+            setCenterDotEnabled(prefsStore.centerDotEnabled)
+            setShiftUpLeveling(
+                arrows = prefsStore.shiftUpLevelsArrows,
+                delete = prefsStore.shiftUpLevelsDelete,
+            )
             setHeightScale(prefsStore.heightPreset.scale)
             setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
             applyTouchAdaptation()
@@ -5839,10 +5889,13 @@ class KeyboardService :
             mcpheePanelView?.setPanelHeightPx(kbH)
             clipboardPanelView?.setPanelHeightPx(kbH)
         }
-        unifiedToolAreaView?.setRowVisibility(
-            showToolRow = prefsStore.showToolRow,
-            showSuggestionRow = prefsStore.showSuggestionRow,
-        )
+        unifiedToolAreaView?.apply {
+            setToolRowHeightDp(design.board?.toolRowDp?.takeIf { it > 0 } ?: prefsStore.toolRowHeightDp)
+            setRowVisibility(
+                showToolRow = prefsStore.showToolRow,
+                showSuggestionRow = prefsStore.showSuggestionRow,
+            )
+        }
     }
 
     /** Other aim points are in use from now on: for the words to be found, for the keys, and in the record of the field. */
@@ -7463,7 +7516,7 @@ class KeyboardService :
     }
 
     private fun updateShiftDisplay() {
-        keyboardView?.setShiftMode(shiftState.mode)
+        keyboardView?.setShiftMode(shiftState.mode, manuallyShifted = shiftState.isManuallyShifted)
     }
 
     private fun invalidateLocalTypingState() {
@@ -8328,6 +8381,10 @@ class KeyboardService :
                 vowelAccentEnabled = prefsStore.vowelAccentEnabled,
                 muteRareLetters = prefsStore.muteRareLetters,
                 alwaysUppercaseKeys = prefsStore.alwaysUppercaseKeys,
+                centerDotEnabled = prefsStore.centerDotEnabled,
+                toolRowHeightDp = prefsStore.qwertyDesign.board?.toolRowDp?.takeIf { it > 0 } ?: prefsStore.toolRowHeightDp,
+                shiftUpLevelsArrows = prefsStore.shiftUpLevelsArrows,
+                shiftUpLevelsDelete = prefsStore.shiftUpLevelsDelete,
                 touchAdaptMode = prefsStore.touchAdaptMode,
                 lettersFollow = prefsStore.lettersFollow(chosenLayoutHasMergedKeys),
                 slideTypingEnabled = prefsStore.slideTypingEnabled,

@@ -89,6 +89,8 @@ It is JSON in UTF-8. The order of the keys says nothing.
 | `height` | in key heights, up to 10 |
 | `shape` | optional: `voronoi` (default), `rectilinear` (stepped rows), or `rect` (uniform rows) |
 | `face` | optional: `plain` (default), `hero`, `compass`, `flow`, or `spectrum` multi-letter layout |
+| `center_dot` | optional boolean: show or hide the subtle center dot on letter keys |
+| `tool_row_dp` | optional integer `32..96`: vertical height of the tool row in dp (default `64`) |
 | `row_heights` | optional list of per-row heights in key-height units (for rectilinear/rect modes) |
 | `keys` | the list of keys |
 

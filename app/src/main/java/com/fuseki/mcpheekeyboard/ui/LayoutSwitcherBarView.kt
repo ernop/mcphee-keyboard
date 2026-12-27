@@ -38,6 +38,10 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         fun onToggleVowelAccent() {}
         fun onToggleMuteRareLetters() {}
         fun onToggleAlwaysUppercaseKeys() {}
+        fun onToggleCenterDot() {}
+        fun onAdjustToolRowHeight(deltaDp: Int) {}
+        fun onToggleShiftUpLevelsArrows() {}
+        fun onToggleShiftUpLevelsDelete() {}
         fun onSelectTouchAdaptMode(mode: PrefsStore.TouchAdaptMode)
         fun onToggleLettersFollow()
         fun onToggleSlideTyping()
@@ -99,12 +103,17 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
     private val heightPills = LinkedHashMap<PrefsStore.HeightPreset, StyledPill>()
     private val numRowPill: StyledPill
     private val toolRowPill: StyledPill
+    private val toolRowShorterPill: StyledPill
+    private val toolRowTallerPill: StyledPill
     private val suggestRowPill: StyledPill
     private val alphaKeysPill: StyledPill
     private val spreadPill: StyledPill
     private val vowelAccentPill: StyledPill
     private val dimRarePill: StyledPill
     private val capsKeysPill: StyledPill
+    private val centerDotPill: StyledPill
+    private val shiftArrowsPill: StyledPill
+    private val shiftDeletePill: StyledPill
     private val adaptPills = LinkedHashMap<PrefsStore.TouchAdaptMode, StyledPill>()
     private val lettersFollowPill: StyledPill
     private val swipePill: StyledPill
@@ -326,6 +335,16 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         }
         optionsRow.addView(toolRowPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
 
+        toolRowShorterPill = makePill("Tools \u2212", minW = dp(52), padH = dp(7), heightPx = dp(30), textSp = 12f) {
+            listener?.onAdjustToolRowHeight(-6)
+        }.also { it.view.contentDescription = "Make Tools Row shorter" }
+        optionsRow.addView(toolRowShorterPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
+
+        toolRowTallerPill = makePill("Tools +", minW = dp(52), padH = dp(7), heightPx = dp(30), textSp = 12f) {
+            listener?.onAdjustToolRowHeight(+6)
+        }.also { it.view.contentDescription = "Make Tools Row taller" }
+        optionsRow.addView(toolRowTallerPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+
         suggestRowPill = makePill("Suggest Row", minW = dp(78), padH = dp(8), heightPx = dp(30), textSp = 12f) {
             listener?.onToggleSuggestionRow()
         }
@@ -354,7 +373,22 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         capsKeysPill = makePill("CAPS", minW = dp(48), padH = dp(8), heightPx = dp(30), textSp = 12f) {
             listener?.onToggleAlwaysUppercaseKeys()
         }
-        optionsRow.addView(capsKeysPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
+        optionsRow.addView(capsKeysPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+
+        centerDotPill = makePill("Center Dot", minW = dp(72), padH = dp(8), heightPx = dp(30), textSp = 12f) {
+            listener?.onToggleCenterDot()
+        }.also { it.view.contentDescription = "Show subtle center dot in middle of each letter key" }
+        optionsRow.addView(centerDotPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+
+        shiftArrowsPill = makePill("Shift\u2192Word", minW = dp(78), padH = dp(8), heightPx = dp(30), textSp = 12f) {
+            listener?.onToggleShiftUpLevelsArrows()
+        }.also { it.view.contentDescription = "Shift plus arrows move by whole word or line" }
+        optionsRow.addView(shiftArrowsPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+
+        shiftDeletePill = makePill("Shift\u2192DelW", minW = dp(78), padH = dp(8), heightPx = dp(30), textSp = 12f) {
+            listener?.onToggleShiftUpLevelsDelete()
+        }.also { it.view.contentDescription = "Shift plus Backspace or Del deletes a whole word" }
+        optionsRow.addView(shiftDeletePill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
         optionsRow.addView(makeVerticalDivider(dp(18)))
 
         PrefsStore.TouchAdaptMode.entries.forEachIndexed { idx, mode ->
@@ -486,12 +520,20 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
 
         applyToggleStyle(numRowPill, snapshot.numberRowEnabled)
         applyToggleStyle(toolRowPill, snapshot.showToolRow)
+        toolRowPill.view.text = if (snapshot.showToolRow) "Tools ${snapshot.toolRowHeightDp}dp" else "Tools Row"
+        applyStyle(toolRowShorterPill, bg = cardColor, fg = textPrimary, bold = false, stroke = borderColor)
+        applyStyle(toolRowTallerPill, bg = cardColor, fg = textPrimary, bold = false, stroke = borderColor)
+        toolRowShorterPill.view.alpha = if (snapshot.showToolRow && snapshot.toolRowHeightDp > com.fuseki.mcpheekeyboard.board.FreeBoard.MIN_TOOL_ROW_DP) 1f else 0.45f
+        toolRowTallerPill.view.alpha = if (snapshot.showToolRow && snapshot.toolRowHeightDp < com.fuseki.mcpheekeyboard.board.FreeBoard.MAX_TOOL_ROW_DP) 1f else 0.45f
         applyToggleStyle(suggestRowPill, snapshot.showSuggestionRow)
         applyToggleStyle(alphaKeysPill, snapshot.alphabeticalWithinKey)
         applyToggleStyle(spreadPill, snapshot.spreadKeyLetters)
         applyToggleStyle(vowelAccentPill, snapshot.vowelAccentEnabled)
         applyToggleStyle(dimRarePill, snapshot.muteRareLetters)
         applyToggleStyle(capsKeysPill, snapshot.alwaysUppercaseKeys)
+        applyToggleStyle(centerDotPill, snapshot.centerDotEnabled)
+        applyToggleStyle(shiftArrowsPill, snapshot.shiftUpLevelsArrows)
+        applyToggleStyle(shiftDeletePill, snapshot.shiftUpLevelsDelete)
 
         adaptPills.forEach { (mode, pill) ->
             val selected = mode == snapshot.touchAdaptMode

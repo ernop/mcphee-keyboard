@@ -133,12 +133,16 @@ class KeyboardView @JvmOverloads constructor(
         private set
     private var qwertyDesign: PrefsStore.QwertyDesign = PrefsStore.QwertyDesign.COMPACT_16_ASTRA
     private var shiftMode: ShiftMode = ShiftMode.OFF
+    private var shiftManuallyActive: Boolean = false
+    private var shiftUpLevelsArrows: Boolean = false
+    private var shiftUpLevelsDelete: Boolean = false
     private var includeNumberRow: Boolean = false
     private var alphabeticalWithinKey: Boolean = false
     private var spreadKeyLetters: Boolean = false
     private var vowelAccentEnabled: Boolean = false
     private var muteRareLetters: Boolean = false
     private var alwaysUppercaseKeys: Boolean = false
+    private var centerDotEnabled: Boolean = false
     private var uniformBoardLetterTextSizePx: Float = 0f
     private var heightScale: Float = 1.0f
     private var hapticsEnabled: Boolean = true
@@ -360,6 +364,21 @@ class KeyboardView @JvmOverloads constructor(
         invalidate()
     }
 
+    fun setCenterDotEnabled(enabled: Boolean) {
+        if (centerDotEnabled == enabled) return
+        centerDotEnabled = enabled
+        staticBitmapDirty = true
+        invalidate()
+    }
+
+    fun setShiftUpLeveling(arrows: Boolean, delete: Boolean) {
+        if (shiftUpLevelsArrows == arrows && shiftUpLevelsDelete == delete) return
+        shiftUpLevelsArrows = arrows
+        shiftUpLevelsDelete = delete
+        staticBitmapDirty = true
+        invalidate()
+    }
+
     fun setHeightScale(scale: Float) {
         if (heightScale == scale) return
         heightScale = scale
@@ -385,9 +404,10 @@ class KeyboardView @JvmOverloads constructor(
         inActiveTapWord = active
     }
 
-    fun setShiftMode(mode: ShiftMode) {
-        if (shiftMode == mode) return
+    fun setShiftMode(mode: ShiftMode, manuallyShifted: Boolean = mode != ShiftMode.OFF) {
+        if (shiftMode == mode && shiftManuallyActive == manuallyShifted) return
         shiftMode = mode
+        shiftManuallyActive = manuallyShifted
         staticBitmapDirty = true
         invalidate()
     }
@@ -959,9 +979,10 @@ class KeyboardView @JvmOverloads constructor(
             ?: KeyCell.Point(rect.centerX(), rect.centerY())
         val labelScale = freePlace?.scale ?: labels?.scale ?: 1f
 
+        val isDeleteUpLeveled = keyDef.code == KeyCode.DELETE && shiftManuallyActive && shiftUpLevelsDelete
         when {
             keyDef.code == KeyCode.SHIFT -> drawShiftIcon(canvas, labelCenterX, labelCenterY, fgColor, rect.width())
-            keyDef.code == KeyCode.DELETE -> drawBackspaceIcon(canvas, labelCenterX, labelCenterY, fgColor, rect.width())
+            keyDef.code == KeyCode.DELETE && !isDeleteUpLeveled -> drawBackspaceIcon(canvas, labelCenterX, labelCenterY, fgColor, rect.width())
             keyDef.code == KeyCode.ENTER && enterLabel == "\u21b5" -> drawEnterArrowIcon(canvas, labelCenterX, labelCenterY, fgColor)
             else -> {
                 val displayLabel = displayLabelFor(keyDef)
@@ -975,42 +996,50 @@ class KeyboardView @JvmOverloads constructor(
                     val renderUppercase = alwaysUppercaseKeys || shiftMode != ShiftMode.OFF
                     textPaint.isFakeBoldText = false
                     textPaint.textSize = boardLetterSz
-                    if (keyDef.mergedChars.length >= 2) {
-                        val freeFace = qwertyDesign.board?.face?.takeIf { freeBoardOnScreen != null && it != com.fuseki.mcpheekeyboard.board.FreeBoard.FACE_PLAIN }
-                        if (freeFace != null) {
-                            drawStyledFaceLetters(
-                                canvas = canvas,
-                                centerX = labelCenterX,
-                                centerY = labelCenterY,
-                                boxW = fitWidth.coerceAtLeast(24f * density),
-                                boxH = fitHeight.coerceAtLeast(24f * density),
-                                rawLetters = keyDef.mergedChars.lowercase(),
-                                face = freeFace,
-                                uppercase = renderUppercase,
-                                baseSizePx = boardLetterSz,
-                                defaultColor = fgColor,
-                                isAccentKey = isAccentKey,
+                    val activeFreeBoard = qwertyDesign.board.takeIf { freeBoardOnScreen != null }
+                    val freeFace = activeFreeBoard?.face?.takeIf { it != com.fuseki.mcpheekeyboard.board.FreeBoard.FACE_PLAIN }
+                    val showCenterDot = activeFreeBoard?.centerDot ?: (centerDotEnabled || (freeFace != null && keyDef.mergedChars.length >= 2))
+                    val diagAimDrawn = !isPressed && cell != null && cellPath != null && touchAdaptMode == PrefsStore.TouchAdaptMode.DIAGNOSTIC
+                    if (keyDef.mergedChars.length >= 2 && freeFace != null) {
+                        drawStyledFaceLetters(
+                            canvas = canvas,
+                            centerX = labelCenterX,
+                            centerY = labelCenterY,
+                            boxW = fitWidth.coerceAtLeast(24f * density),
+                            boxH = fitHeight.coerceAtLeast(24f * density),
+                            rawLetters = keyDef.mergedChars.lowercase(),
+                            face = freeFace,
+                            uppercase = renderUppercase,
+                            baseSizePx = boardLetterSz,
+                            defaultColor = fgColor,
+                            isAccentKey = isAccentKey,
+                            showCenterDot = showCenterDot && !diagAimDrawn,
+                        )
+                    } else if (keyDef.mergedChars.length >= 2) {
+                        if (showCenterDot && !diagAimDrawn && !isPressed) {
+                            canvas.drawCircle(labelCenterX, labelCenterY, 2.0f * density, centroidDotPaint)
+                        }
+                        val (topLine, botLine) = KeyboardHitTester.formatMergedKeyLines(
+                            orderedChars = keyDef.orderedMergedChars(alphabeticalWithinKey),
+                            uppercase = renderUppercase,
+                        )
+                        if (botLine != null) {
+                            val lineOffset = KeyboardHitTester.resolveTwoLineHalfOffsetPx(
+                                keyHeightPx = fitHeight,
+                                textSizePx = textPaint.textSize,
+                                spread = spreadKeyLetters,
                             )
+                            val baseY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+                            drawMergedKeyLine(canvas, topLine, labelCenterX, baseY - lineOffset, fitWidth, fgColor, isAccentKey)
+                            drawMergedKeyLine(canvas, botLine, labelCenterX, baseY + lineOffset, fitWidth, fgColor, isAccentKey)
                         } else {
-                            val (topLine, botLine) = KeyboardHitTester.formatMergedKeyLines(
-                                orderedChars = keyDef.orderedMergedChars(alphabeticalWithinKey),
-                                uppercase = renderUppercase,
-                            )
-                            if (botLine != null) {
-                                val lineOffset = KeyboardHitTester.resolveTwoLineHalfOffsetPx(
-                                    keyHeightPx = fitHeight,
-                                    textSizePx = textPaint.textSize,
-                                    spread = spreadKeyLetters,
-                                )
-                                val baseY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
-                                drawMergedKeyLine(canvas, topLine, labelCenterX, baseY - lineOffset, fitWidth, fgColor, isAccentKey)
-                                drawMergedKeyLine(canvas, botLine, labelCenterX, baseY + lineOffset, fitWidth, fgColor, isAccentKey)
-                            } else {
-                                val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
-                                drawMergedKeyLine(canvas, topLine, labelCenterX, textY, fitWidth, fgColor, isAccentKey)
-                            }
+                            val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+                            drawMergedKeyLine(canvas, topLine, labelCenterX, textY, fitWidth, fgColor, isAccentKey)
                         }
                     } else {
+                        if (showCenterDot && !diagAimDrawn && !isPressed) {
+                            canvas.drawCircle(labelCenterX, labelCenterY, 2.0f * density, centroidDotPaint)
+                        }
                         textPaint.letterSpacing = 0f
                         val ch = displayLabel.firstOrNull()
                         textPaint.color = if (ch != null) resolveLetterInkColor(ch, fgColor, isAccentKey) else fgColor
@@ -1217,6 +1246,7 @@ class KeyboardView @JvmOverloads constructor(
         baseSizePx: Float,
         defaultColor: Int,
         isAccentKey: Boolean,
+        showCenterDot: Boolean = true,
     ) {
         val chars = rawLetters.toList()
         if (chars.isEmpty()) return
@@ -1237,7 +1267,7 @@ class KeyboardView @JvmOverloads constructor(
             canvas.drawText(shown, x, baselineY, textPaint)
         }
         fun drawPip(x: Float, y: Float) {
-            canvas.drawCircle(x, y, 2.0f * density, centroidDotPaint)
+            if (showCenterDot) canvas.drawCircle(x, y, 2.0f * density, centroidDotPaint)
         }
 
         when (face) {
@@ -1306,7 +1336,7 @@ class KeyboardView @JvmOverloads constructor(
                 }
                 val maxF = pts.maxOf { it.f }.coerceAtLeast(1e-4)
                 val baseSz = clampSz(minOf(baseSizePx * if (twoRails) 0.88f else 0.98f, h / if (twoRails) 2.15f else 1.25f))
-                if (twoRails) drawPip(centerX, centerY)
+                drawPip(centerX, centerY)
                 rails.forEachIndexed { rIdx, rawRail ->
                     val rail = rawRail.sortedWith(compareBy({ it.qx }, { it.qy }))
                     val ry = if (rails.size == 1) centerY else centerY + (if (rIdx == 0) -0.25f else 0.26f) * h
@@ -1325,6 +1355,7 @@ class KeyboardView @JvmOverloads constructor(
             }
             else -> {
                 // FACE_SPECTRUM: frequency-ranked diagonal arc with log-frequency weighted Gestalt spacing
+                drawPip(centerX, centerY)
                 val ranked = chars.sortedByDescending { shareOf(it) }
                 val maxF = ranked.maxOf { shareOf(it) }.coerceAtLeast(1e-4)
                 val minF = ranked.minOf { shareOf(it) }.coerceAtMost(maxF)
@@ -1398,6 +1429,12 @@ class KeyboardView @JvmOverloads constructor(
             ShiftMode.SHIFTED -> "\u21e7"
             ShiftMode.CAPS_LOCK -> "\u21ea"
         }
+        keyDef.code == KeyCode.LEFT && shiftManuallyActive && shiftUpLevelsArrows -> "\u25c0W"
+        keyDef.code == KeyCode.RIGHT && shiftManuallyActive && shiftUpLevelsArrows -> "W\u25b6"
+        keyDef.code == KeyCode.UP && shiftManuallyActive && shiftUpLevelsArrows -> "\u21e4"
+        keyDef.code == KeyCode.DOWN && shiftManuallyActive && shiftUpLevelsArrows -> "\u21e5"
+        keyDef.code == KeyCode.DELETE && shiftManuallyActive && shiftUpLevelsDelete -> "\u2190\u2715"
+        keyDef.code == KeyCode.FORWARD_DELETE && shiftManuallyActive && shiftUpLevelsDelete -> "\u2715\u2192"
         keyDef.code == KeyCode.ENTER -> enterLabel
         keyDef.mergedChars.isNotEmpty() -> {
             val ordered = keyDef.orderedMergedChars(alphabeticalWithinKey)

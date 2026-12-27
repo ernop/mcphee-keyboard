@@ -24,6 +24,10 @@ object KeyboardChangerState {
         val vowelAccentEnabled: Boolean = false,
         val muteRareLetters: Boolean = false,
         val alwaysUppercaseKeys: Boolean = false,
+        val centerDotEnabled: Boolean = false,
+        val toolRowHeightDp: Int = com.fuseki.mcpheekeyboard.board.FreeBoard.DEFAULT_TOOL_ROW_DP,
+        val shiftUpLevelsArrows: Boolean = false,
+        val shiftUpLevelsDelete: Boolean = false,
         val touchAdaptMode: PrefsStore.TouchAdaptMode,
         /** "Letters while typing", as set for boards of the kind of [design]. */
         val lettersFollow: Boolean,

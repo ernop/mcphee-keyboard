@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
 import android.text.InputType
+import com.fuseki.mcpheekeyboard.ui.KeyCode
 
 /**
  * Pure-Kotlin text edit verification, undo, occurrence cycling, and shift state machine.
@@ -1255,6 +1256,31 @@ class ShiftStateMachine(
     val isUpperCase: Boolean
         get() = mode != ShiftMode.OFF
 
+    /**
+     * True only when Shift is currently active because the user engaged it by hand (tap, hold, or
+     * double-tap Caps Lock) — never when automatic sentence/field capitalization turned Shift on.
+     */
+    val isManuallyShifted: Boolean
+        get() = mode != ShiftMode.OFF && (isSetByHand || isLockedByHand || modeUnderHold != null)
+
+    /**
+     * Records that a Shift-modified editing/navigation action fired while [isManuallyShifted] was
+     * true. Holding Shift keeps it active until release (and ends Shift upon release); Caps Lock
+     * stays active until tapped off; a one-shot manual Shift tap clears when [consumeOneShot] is true.
+     */
+    fun onShiftUpLevelAction(consumeOneShot: Boolean = true): ShiftMode {
+        lastShiftTapMs = null
+        if (modeUnderHold != null) {
+            typedDuringHold = true
+            return mode
+        }
+        if (consumeOneShot && mode == ShiftMode.SHIFTED) {
+            isSetByHand = false
+            mode = ShiftMode.OFF
+        }
+        return mode
+    }
+
     /** A tap turns capitals on or off; a second one at once locks them, whatever the first did. */
     fun onShiftTap(nowMs: Long): ShiftMode {
         val isDoubleTap = lastShiftTapMs?.let { nowMs - it in 0..doubleTapWindowMs } == true
@@ -1326,4 +1352,35 @@ class ShiftStateMachine(
         isSetByHand = false
         isLockedByHand = false
     }
+}
+
+/**
+ * Optional Shift up-leveling for arrow navigation and delete keys.
+ *
+ * Only activates when [isManuallyShifted] is true (manual tap, hold, or Caps Lock — never auto-cap),
+ * returning the upgraded [KeyCode] (`WORD_LEFT`, `WORD_RIGHT`, `HOME`, `END`, `DEL_WORD_BEFORE`,
+ * `DEL_WORD_AFTER`) or null if the key should keep its normal single-step action.
+ */
+fun resolveShiftUpLevel(
+    keyCode: Int,
+    isManuallyShifted: Boolean,
+    shiftUpLevelsArrows: Boolean,
+    shiftUpLevelsDelete: Boolean,
+): Int? {
+    if (!isManuallyShifted) return null
+    if (shiftUpLevelsArrows) {
+        when (keyCode) {
+            KeyCode.LEFT -> return KeyCode.WORD_LEFT
+            KeyCode.RIGHT -> return KeyCode.WORD_RIGHT
+            KeyCode.UP -> return KeyCode.HOME
+            KeyCode.DOWN -> return KeyCode.END
+        }
+    }
+    if (shiftUpLevelsDelete) {
+        when (keyCode) {
+            KeyCode.DELETE -> return KeyCode.DEL_WORD_BEFORE
+            KeyCode.FORWARD_DELETE -> return KeyCode.DEL_WORD_AFTER
+        }
+    }
+    return null
 }

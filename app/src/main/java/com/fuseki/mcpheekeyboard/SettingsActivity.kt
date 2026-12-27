@@ -103,6 +103,9 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var checkVowelAccent: CheckBox
     private lateinit var checkMuteRareLetters: CheckBox
     private lateinit var checkAlwaysUppercaseKeys: CheckBox
+    private lateinit var checkCenterDot: CheckBox
+    private lateinit var checkShiftUpLevelsArrows: CheckBox
+    private lateinit var checkShiftUpLevelsDelete: CheckBox
     private lateinit var checkAutoCap: CheckBox
     private lateinit var checkAutoCorrect: CheckBox
     private lateinit var lettersMergedKeysGroup: RadioGroup
@@ -498,6 +501,9 @@ class SettingsActivity : AppCompatActivity() {
         checkVowelAccent = findViewById(R.id.checkVowelAccent)
         checkMuteRareLetters = findViewById(R.id.checkMuteRareLetters)
         checkAlwaysUppercaseKeys = findViewById(R.id.checkAlwaysUppercaseKeys)
+        checkCenterDot = findViewById(R.id.checkCenterDot)
+        checkShiftUpLevelsArrows = findViewById(R.id.checkShiftUpLevelsArrows)
+        checkShiftUpLevelsDelete = findViewById(R.id.checkShiftUpLevelsDelete)
         checkAutoCap = findViewById(R.id.checkAutoCap)
         checkAutoCorrect = findViewById(R.id.checkAutoCorrect)
         lettersMergedKeysGroup = findViewById(R.id.radioGroupLettersMergedKeys)
@@ -555,6 +561,18 @@ class SettingsActivity : AppCompatActivity() {
         checkAlwaysUppercaseKeys.setOnCheckedChangeListener { _, isChecked ->
             if (isSyncingPrefViews) return@setOnCheckedChangeListener
             prefsStore.alwaysUppercaseKeys = isChecked
+        }
+        checkCenterDot.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.centerDotEnabled = isChecked
+        }
+        checkShiftUpLevelsArrows.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.shiftUpLevelsArrows = isChecked
+        }
+        checkShiftUpLevelsDelete.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.shiftUpLevelsDelete = isChecked
         }
         checkAutoCap.setOnCheckedChangeListener { _, isChecked ->
             if (isSyncingPrefViews) return@setOnCheckedChangeListener
@@ -781,6 +799,9 @@ class SettingsActivity : AppCompatActivity() {
             checkVowelAccent.isChecked = prefsStore.vowelAccentEnabled
             checkMuteRareLetters.isChecked = prefsStore.muteRareLetters
             checkAlwaysUppercaseKeys.isChecked = prefsStore.alwaysUppercaseKeys
+            checkCenterDot.isChecked = prefsStore.centerDotEnabled
+            checkShiftUpLevelsArrows.isChecked = prefsStore.shiftUpLevelsArrows
+            checkShiftUpLevelsDelete.isChecked = prefsStore.shiftUpLevelsDelete
             checkAutoCap.isChecked = prefsStore.autoCapEnabled
             checkAutoCorrect.isChecked = prefsStore.autoCorrectEnabled
             lettersMergedKeysGroup.check(

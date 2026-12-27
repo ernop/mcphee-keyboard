@@ -134,6 +134,25 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean(KEY_ALWAYS_UPPERCASE_KEYS, false)
         set(value) = prefs.edit().putBoolean(KEY_ALWAYS_UPPERCASE_KEYS, value).apply()
 
+    var centerDotEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CENTER_DOT, false)
+        set(value) = prefs.edit().putBoolean(KEY_CENTER_DOT, value).apply()
+
+    var toolRowHeightDp: Int
+        get() = prefs.getInt(KEY_TOOL_ROW_HEIGHT_DP, FreeBoard.DEFAULT_TOOL_ROW_DP)
+            .coerceIn(FreeBoard.MIN_TOOL_ROW_DP, FreeBoard.MAX_TOOL_ROW_DP)
+        set(value) = prefs.edit()
+            .putInt(KEY_TOOL_ROW_HEIGHT_DP, value.coerceIn(FreeBoard.MIN_TOOL_ROW_DP, FreeBoard.MAX_TOOL_ROW_DP))
+            .apply()
+
+    var shiftUpLevelsArrows: Boolean
+        get() = prefs.getBoolean(KEY_SHIFT_UP_LEVELS_ARROWS, false)
+        set(value) = prefs.edit().putBoolean(KEY_SHIFT_UP_LEVELS_ARROWS, value).apply()
+
+    var shiftUpLevelsDelete: Boolean
+        get() = prefs.getBoolean(KEY_SHIFT_UP_LEVELS_DELETE, false)
+        set(value) = prefs.edit().putBoolean(KEY_SHIFT_UP_LEVELS_DELETE, value).apply()
+
     var autoCapEnabled: Boolean
         get() = prefs.getBoolean(KEY_AUTO_CAP, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_CAP, value).apply()
@@ -719,6 +738,10 @@ class PrefsStore(context: Context) {
         private const val KEY_VOWEL_ACCENT = "vowel_accent_enabled"
         private const val KEY_MUTE_RARE_LETTERS = "mute_rare_letters"
         private const val KEY_ALWAYS_UPPERCASE_KEYS = "always_uppercase_keys"
+        private const val KEY_CENTER_DOT = "center_dot_enabled"
+        private const val KEY_TOOL_ROW_HEIGHT_DP = "tool_row_height_dp"
+        private const val KEY_SHIFT_UP_LEVELS_ARROWS = "shift_up_levels_arrows"
+        private const val KEY_SHIFT_UP_LEVELS_DELETE = "shift_up_levels_delete"
         private const val KEY_AUTO_CAP = "auto_cap_enabled"
         private const val KEY_AUTO_CORRECT = "auto_correct_enabled"
         private const val KEY_LETTERS_FOLLOW_MERGED = "letters_follow_merged_keys"

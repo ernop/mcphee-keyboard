@@ -113,6 +113,12 @@ object BoardFile {
             append(", \"face\": ")
             text(board.face)
         }
+        if (board.centerDot != null) {
+            append(", \"center_dot\": ").append(board.centerDot)
+        }
+        if (board.toolRowDp in FreeBoard.MIN_TOOL_ROW_DP..FreeBoard.MAX_TOOL_ROW_DP && board.toolRowDp != FreeBoard.DEFAULT_TOOL_ROW_DP) {
+            append(", \"tool_row_dp\": ").append(board.toolRowDp)
+        }
         if (board.rowHeights.isNotEmpty()) {
             append(", \"row_heights\": [")
             board.rowHeights.forEachIndexed { i, rh ->
@@ -149,6 +155,8 @@ object BoardFile {
             var height: Double? = null
             var shape: String = FreeBoard.SHAPE_VORONOI
             var face: String = FreeBoard.FACE_PLAIN
+            var centerDot: Boolean? = null
+            var toolRowDp = 0
             var rowHeights: List<Double> = emptyList()
             var keys: List<FreeBoard.Key>? = null
             var format: Double? = null
@@ -167,6 +175,14 @@ object BoardFile {
                     "face" -> face = string(field).also {
                         if (it !in FreeBoard.FACES) refuse("The key face \"${shown(it)}\" is unknown. Use one of ${FreeBoard.FACES.joinToString(", ")}.")
                     }
+                    "center_dot" -> centerDot = bool(field)
+                    "tool_row_dp" -> toolRowDp = number(field).let { raw ->
+                        val intVal = raw.toInt()
+                        if (raw != intVal.toDouble() || intVal !in FreeBoard.MIN_TOOL_ROW_DP..FreeBoard.MAX_TOOL_ROW_DP) {
+                            refuse("The tool row height ${plain(raw)} must be a whole number between ${FreeBoard.MIN_TOOL_ROW_DP} and ${FreeBoard.MAX_TOOL_ROW_DP} dp.")
+                        }
+                        if (intVal == FreeBoard.DEFAULT_TOOL_ROW_DP) 0 else intVal
+                    }
                     "row_heights" -> rowHeights = numberList(field)
                     "keys" -> keys = keys()
                     else -> refuseHere("a board has no field \"${shown(field)}\"")
@@ -184,6 +200,8 @@ object BoardFile {
                     keys = (keys ?: missing("keys")).sortedWith(FreeBoard.FROM_THE_TOP),
                     shape = shape,
                     face = face,
+                    centerDot = centerDot,
+                    toolRowDp = toolRowDp,
                     rowHeights = rowHeights,
                 ),
             )
@@ -396,6 +414,21 @@ object BoardFile {
                 digits.toInt(16).toChar()
             }
             else -> refuseHere("there is a \\ that means nothing")
+        }
+
+        private fun bool(what: String): Boolean {
+            next()
+            return when {
+                text.startsWith("true", at) -> {
+                    at += 4
+                    true
+                }
+                text.startsWith("false", at) -> {
+                    at += 5
+                    false
+                }
+                else -> refuseHere("\"$what\" is not true or false")
+            }
         }
 
         private fun number(what: String): Double {

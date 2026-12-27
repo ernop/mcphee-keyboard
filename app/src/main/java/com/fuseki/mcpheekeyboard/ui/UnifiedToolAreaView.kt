@@ -257,6 +257,9 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private val strokeHighlightPx = dp(1.5f).coerceAtLeast(1)
     private val rowHeightPx = dp(64)
     private val tileHeightPx = dp(58)
+    private var toolRowHeightDp: Int = com.fuseki.mcpheekeyboard.board.FreeBoard.DEFAULT_TOOL_ROW_DP
+    private var toolRowHeightPx: Int = dp(64)
+    private var toolTileHeightPx: Int = dp(58)
     private val gapPx = dp(4)
     private val chipGapPx = dp(5)
     private val rowPadH = dp(4)
@@ -443,7 +446,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(upperToolRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
-        mainColumn.addView(upperToolScroll, LayoutParams(LayoutParams.MATCH_PARENT, rowHeightPx))
+        mainColumn.addView(upperToolScroll, LayoutParams(LayoutParams.MATCH_PARENT, toolRowHeightPx))
 
         statusBg = makeDrawable()
         statusBtn = makeTileBtn("McP", statusBg, textPrimary, textSp = 15f, bold = true) {
@@ -505,7 +508,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             }
         }
         primaryToolViews.forEach { view ->
-            upperToolRow.addView(view, LayoutParams(currentTileWidthPx, tileHeightPx))
+            upperToolRow.addView(view, LayoutParams(currentTileWidthPx, toolTileHeightPx))
         }
 
         // Contextual mid-word actions strictly to the right (zero shift of stationary controls)
@@ -524,7 +527,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
         upperToolRow.addView(
             delBeforeBtn,
-            LayoutParams(currentTileWidthPx, tileHeightPx).apply { marginEnd = gapPx },
+            LayoutParams(currentTileWidthPx, toolTileHeightPx).apply { marginEnd = gapPx },
         )
 
         val delAfterBg = makeDrawable().apply {
@@ -539,7 +542,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
         upperToolRow.addView(
             delAfterBtn,
-            LayoutParams(currentTileWidthPx, tileHeightPx).apply { marginEnd = gapPx },
+            LayoutParams(currentTileWidthPx, toolTileHeightPx).apply { marginEnd = gapPx },
         )
 
         val jumpEndBg = makeDrawable().apply {
@@ -554,7 +557,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
         upperToolRow.addView(
             jumpEndBtn,
-            LayoutParams(currentTileWidthPx, tileHeightPx),
+            LayoutParams(currentTileWidthPx, toolTileHeightPx),
         )
 
         // Subtle separator between Row 1 tools and Row 2 suggestions
@@ -821,6 +824,38 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     }
 
     /**
+     * Resizes the upper Tool Row vertically (clamped to `32..96 dp`, default `64 dp`) while keeping
+     * the suggestion row and voice deck proportions stable.
+     */
+    fun setToolRowHeightDp(heightDp: Int) {
+        val clamped = heightDp.coerceIn(
+            com.fuseki.mcpheekeyboard.board.FreeBoard.MIN_TOOL_ROW_DP,
+            com.fuseki.mcpheekeyboard.board.FreeBoard.MAX_TOOL_ROW_DP,
+        )
+        if (toolRowHeightDp == clamped) return
+        toolRowHeightDp = clamped
+        toolRowHeightPx = dp(clamped)
+        toolTileHeightPx = (toolRowHeightPx - dp(6)).coerceAtLeast(dp(26))
+
+        (upperToolScroll.layoutParams as? LayoutParams)?.let { lp ->
+            lp.height = toolRowHeightPx
+            upperToolScroll.layoutParams = lp
+        }
+        val tileViews = primaryToolViews + listOf(delBeforeBtn, delAfterBtn, jumpEndBtn)
+        for (v in tileViews) {
+            val lp = v.layoutParams ?: continue
+            lp.height = toolTileHeightPx
+            v.layoutParams = lp
+        }
+        (midWordDiv.layoutParams as? LayoutParams)?.let { lp ->
+            lp.height = (toolTileHeightPx * 0.62f).toInt().coerceAtLeast(dp(16))
+            midWordDiv.layoutParams = lp
+        }
+        applyRowVisibilityLayout()
+        requestLayout()
+    }
+
+    /**
      * The editing row stays visible. When both optional rows are hidden, only the 28dp
      * keyboard chooser strip remains below it.
      */
@@ -844,8 +879,9 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
         val targetHeight = editHeightPx + when {
             voiceActive -> rowHeightPx * 2 + strokeThinPx * 2
-            showUpper && showLower -> rowHeightPx * 2 + strokeThinPx * 2
-            showUpper || showLower -> rowHeightPx + strokeThinPx
+            showUpper && showLower -> toolRowHeightPx + rowHeightPx + strokeThinPx * 2
+            showUpper -> toolRowHeightPx + strokeThinPx
+            showLower -> rowHeightPx + strokeThinPx
             else -> dp(28) + strokeThinPx
         }
         val lp = layoutParams

@@ -3,6 +3,8 @@ package com.fuseki.mcpheekeyboard
 import android.text.InputType
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
 import com.fuseki.mcpheekeyboard.mcphee.ShiftStateMachine
+import com.fuseki.mcpheekeyboard.mcphee.resolveShiftUpLevel
+import com.fuseki.mcpheekeyboard.ui.KeyCode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -216,5 +218,53 @@ class ShiftAndCapitalsTest {
             "fun dismissPopups() {" to "private fun holdShift(",
         )) assertTrue(from, "releaseHeldShift()" in between(from, to))
         assertFalse("a press ended by its own lift holds nothing", "holdShift(" in between("ACTION_POINTER_UP -> {", "ACTION_UP -> {"))
+    }
+
+    @Test
+    fun shiftUpLevelingTriggersOnlyForManualShiftAndNeverForAutoCap() {
+        // Auto-cap at sentence start must NEVER count as manually shifted
+        val autoCap = ShiftStateMachine()
+        autoCap.applyAutoShift(ShiftMode.SHIFTED, caret = 0)
+        assertTrue(autoCap.isUpperCase)
+        assertFalse(autoCap.isManuallyShifted)
+        assertEquals(null, resolveShiftUpLevel(KeyCode.LEFT, autoCap.isManuallyShifted, shiftUpLevelsArrows = true, shiftUpLevelsDelete = true))
+        assertEquals(null, resolveShiftUpLevel(KeyCode.DELETE, autoCap.isManuallyShifted, shiftUpLevelsArrows = true, shiftUpLevelsDelete = true))
+
+        // Manual one-shot Shift tap up-levels arrows and delete when enabled, and clears cleanly after use
+        val manualTap = ShiftStateMachine()
+        manualTap.onShiftTap(1_000L)
+        assertTrue(manualTap.isManuallyShifted)
+        assertEquals(KeyCode.WORD_LEFT, resolveShiftUpLevel(KeyCode.LEFT, manualTap.isManuallyShifted, shiftUpLevelsArrows = true, shiftUpLevelsDelete = false))
+        assertEquals(KeyCode.WORD_RIGHT, resolveShiftUpLevel(KeyCode.RIGHT, manualTap.isManuallyShifted, shiftUpLevelsArrows = true, shiftUpLevelsDelete = false))
+        assertEquals(KeyCode.HOME, resolveShiftUpLevel(KeyCode.UP, manualTap.isManuallyShifted, shiftUpLevelsArrows = true, shiftUpLevelsDelete = false))
+        assertEquals(KeyCode.END, resolveShiftUpLevel(KeyCode.DOWN, manualTap.isManuallyShifted, shiftUpLevelsArrows = true, shiftUpLevelsDelete = false))
+        assertEquals(null, resolveShiftUpLevel(KeyCode.DELETE, manualTap.isManuallyShifted, shiftUpLevelsArrows = true, shiftUpLevelsDelete = false))
+        assertEquals(KeyCode.DEL_WORD_BEFORE, resolveShiftUpLevel(KeyCode.DELETE, manualTap.isManuallyShifted, shiftUpLevelsArrows = false, shiftUpLevelsDelete = true))
+        assertEquals(KeyCode.DEL_WORD_AFTER, resolveShiftUpLevel(KeyCode.FORWARD_DELETE, manualTap.isManuallyShifted, shiftUpLevelsArrows = false, shiftUpLevelsDelete = true))
+        assertEquals(null, resolveShiftUpLevel(KeyCode.LEFT, manualTap.isManuallyShifted, shiftUpLevelsArrows = false, shiftUpLevelsDelete = true))
+
+        assertEquals(ShiftMode.OFF, manualTap.onShiftUpLevelAction(consumeOneShot = true))
+        assertFalse(manualTap.isManuallyShifted)
+
+        // Holding Shift stays active across repeated arrow/delete taps and clears on release
+        val held = ShiftStateMachine()
+        held.applyAutoShift(ShiftMode.SHIFTED, caret = 0)
+        held.onShiftTap(1_000L)
+        held.onShiftHeld()
+        assertTrue(held.isManuallyShifted)
+        assertEquals(ShiftMode.SHIFTED, held.onShiftUpLevelAction(consumeOneShot = true))
+        assertTrue(held.isManuallyShifted)
+        assertEquals(ShiftMode.OFF, held.onShiftReleased())
+        assertFalse(held.isManuallyShifted)
+
+        // Caps Lock stays active across repeated up-leveled actions until tapped off
+        val caps = ShiftStateMachine()
+        caps.onShiftTap(1_000L)
+        caps.onShiftTap(1_150L)
+        assertTrue(caps.isManuallyShifted)
+        assertEquals(ShiftMode.CAPS_LOCK, caps.onShiftUpLevelAction(consumeOneShot = true))
+        assertTrue(caps.isManuallyShifted)
+        assertEquals(ShiftMode.OFF, caps.onShiftTap(2_000L))
+        assertFalse(caps.isManuallyShifted)
     }
 }

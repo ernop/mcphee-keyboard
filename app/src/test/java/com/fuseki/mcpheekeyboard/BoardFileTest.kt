@@ -269,4 +269,26 @@ class BoardFileTest {
         assertTrue(refusal(with("\"height\": 4.3", "\"height\": 4.3, \"row_heights\": [0]")).contains("must be between"))
         assertTrue(refusal(with("\"does\": \"space\"", "\"does\": \"space\", \"w\": -1")).contains("must be between"))
     }
+
+    @Test
+    fun centerDotAndToolRowDpRoundTripAndRejectInvalidValues() {
+        val base = TestBoards.ofFile("voronoi_10_a")
+        val withDotOff = base.copy(centerDot = false, toolRowDp = 46)
+        val writtenOff = BoardFile.write(withDotOff)
+        assertTrue("\"center_dot\": false" in writtenOff)
+        assertTrue("\"tool_row_dp\": 46" in writtenOff)
+        assertEquals(withDotOff, TestBoards.read(writtenOff))
+        assertEquals(base.geometryId, withDotOff.geometryId)
+
+        val withDotOn = base.copy(centerDot = true, toolRowDp = FreeBoard.DEFAULT_TOOL_ROW_DP)
+        val writtenOn = BoardFile.write(withDotOn)
+        assertTrue("\"center_dot\": true" in writtenOn)
+        assertTrue("\"tool_row_dp\"" !in writtenOn)
+        assertEquals(base.copy(centerDot = true, toolRowDp = 0), TestBoards.read(writtenOn))
+
+        assertTrue(refusal(with("\"height\": 4.3", "\"height\": 4.3, \"center_dot\": \"yes\"")).contains("not true or false"))
+        assertTrue(refusal(with("\"height\": 4.3", "\"height\": 4.3, \"tool_row_dp\": 12")).contains("must be a whole number"))
+        assertTrue(refusal(with("\"height\": 4.3", "\"height\": 4.3, \"tool_row_dp\": 120")).contains("must be a whole number"))
+        assertTrue(refusal(with("\"height\": 4.3", "\"height\": 4.3, \"tool_row_dp\": 48.5")).contains("must be a whole number"))
+    }
 }

@@ -22,6 +22,10 @@ data class FreeBoard(
     val shape: String = SHAPE_VORONOI,
     /** Multi-letter key-face layout style: `plain` (default), `hero`, `compass`, `flow`, or `spectrum`. */
     val face: String = FACE_PLAIN,
+    /** Optional explicit center-dot toggle (`true`/`false`); null defers to phone setting / styled face default. */
+    val centerDot: Boolean? = null,
+    /** Optional Tool Row height in dp (`32..96`); 0 defers to phone setting / default 64 dp. */
+    val toolRowDp: Int = 0,
     /** Optional per-row heights in key-height units (for rectilinear/rect modes). Empty = auto. */
     val rowHeights: List<Double> = emptyList(),
 ) {
@@ -106,6 +110,10 @@ data class FreeBoard(
         const val FACE_FLOW = "flow"
         const val FACE_SPECTRUM = "spectrum"
         val FACES: Set<String> = setOf(FACE_PLAIN, FACE_HERO, FACE_COMPASS, FACE_FLOW, FACE_SPECTRUM)
+
+        const val DEFAULT_TOOL_ROW_DP = 64
+        const val MIN_TOOL_ROW_DP = 32
+        const val MAX_TOOL_ROW_DP = 96
 
         internal val FROM_THE_TOP: Comparator<Key> = compareBy({ it.y }, { it.x })
 

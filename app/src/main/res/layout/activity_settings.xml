@@ -377,6 +377,30 @@
             android:textColor="@color/text_primary" />
 
         <CheckBox
+            android:id="@+id/checkCenterDot"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
+            android:text="Show center dot in middle of each letter key"
+            android:textColor="@color/text_primary" />
+
+        <CheckBox
+            android:id="@+id/checkShiftUpLevelsArrows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
+            android:text="Shift + arrow keys move by whole word (or line start/end)"
+            android:textColor="@color/text_primary" />
+
+        <CheckBox
+            android:id="@+id/checkShiftUpLevelsDelete"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
+            android:text="Shift + Backspace or Del deletes a whole word (manual Shift only)"
+            android:textColor="@color/text_primary" />
+
+        <CheckBox
             android:id="@+id/checkAutoCap"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
