@@ -256,6 +256,32 @@ class BoardCellsTest {
         }
     }
 
+    @Test
+    fun customRowHeightsAndKeyWidthsControlExactRectDimensions() {
+        val base = TestBoards.ofFile("voronoi_10_a")
+        val rowHeights = listOf(0.7, 1.4, 1.2, 1.0)
+        // Put keys cleanly inside their 4 bands and give the first key double explicit width.
+        val bandMids = listOf(0.35, 1.4, 2.7, 3.8)
+        val sortedY = base.keys.sortedBy { it.y }
+        val perRow = (sortedY.size + 3) / 4
+        val placedRows = base.keys.map { k ->
+            val rank = sortedY.indexOf(k)
+            val r = (rank / perRow).coerceIn(0, 3)
+            k.copy(y = bandMids[r])
+        }.sortedWith(FreeBoard.FROM_THE_TOP)
+        val rekeyed = placedRows.mapIndexed { idx, k -> k.copy(w = if (idx == 0) 2.5 else 1.0) }
+        val custom = base.copy(shape = FreeBoard.SHAPE_RECT, height = 4.3, rowHeights = rowHeights, keys = rekeyed)
+        val laid = cells(custom, numberRow = false)
+        val drawn = laid.cells(0f, 0f)
+        assertEquals(WIDTH * laid.height, drawn.values.sumOf { KeyCell.areaOf(it.shape).toDouble() }, 5.0)
+        // Row 0 height should be ~0.7 * KEY_HEIGHT (half of Row 1's ~1.4 * KEY_HEIGHT)
+        val row0Cell = drawn.getValue(0 to 0)
+        assertEquals(0.7 * KEY_HEIGHT, (row0Cell.bottom - row0Cell.top).toDouble(), 1.0)
+        // First key in row 0 has explicit w=2.5 vs 1.0 for its row-mates -> strictly wider than the second key in row 0
+        val row0Second = drawn.getValue(0 to 1)
+        assertTrue((row0Cell.right - row0Cell.left) > (row0Second.right - row0Second.left) * 2.0f)
+    }
+
     private companion object {
         const val WIDTH = 1008.0
         const val KEY_HEIGHT = 162.0

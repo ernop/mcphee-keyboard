@@ -251,4 +251,22 @@ class BoardFileTest {
         assertTrue(refusal(with("\"height\": 4.3", "\"height\": 4.3, \"shape\": \"hex\"")).contains("shape \"hex\" is unknown"))
         assertTrue(refusal(with("\"height\": 4.3", "\"height\": 4.3, \"face\": \"spiral\"")).contains("key face \"spiral\" is unknown"))
     }
+
+    @Test
+    fun rowHeightsAndKeyWidthsRoundTripAndRejectInvalidValues() {
+        val base = TestBoards.ofFile("voronoi_10_a")
+        val styled = base.copy(
+            shape = FreeBoard.SHAPE_RECT,
+            rowHeights = listOf(0.8, 1.2, 1.2, 1.1),
+            keys = base.keys.mapIndexed { i, k -> if (i == 0) k.copy(w = 1.65) else k },
+        )
+        val written = BoardFile.write(styled)
+        assertTrue("\"row_heights\": [0.8, 1.2, 1.2, 1.1]" in written)
+        assertTrue("\"w\": 1.65" in written)
+        assertEquals(styled, TestBoards.read(written))
+        assertNotEquals(base.copy(shape = FreeBoard.SHAPE_RECT).geometryId, styled.geometryId)
+        assertTrue(refusal(with("\"height\": 4.3", "\"height\": 4.3, \"row_heights\": []")).contains("is empty"))
+        assertTrue(refusal(with("\"height\": 4.3", "\"height\": 4.3, \"row_heights\": [0]")).contains("must be between"))
+        assertTrue(refusal(with("\"does\": \"space\"", "\"does\": \"space\", \"w\": -1")).contains("must be between"))
+    }
 }

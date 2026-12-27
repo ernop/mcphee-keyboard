@@ -74,28 +74,64 @@ class BoardCells(
         val offset = digits.size
         val keys = board.keys
         val order = keys.indices.sortedWith(compareBy({ keys[it].y }, { keys[it].x }, { it }))
-        val groups = ArrayList<MutableList<Int>>()
-        val groupSums = ArrayList<Double>()
-        for (k in order) {
-            if (groups.isEmpty() || keys[k].y - groupSums.last() / groups.last().size > 0.45) {
-                groups += mutableListOf(k)
-                groupSums += keys[k].y
-            } else {
-                groups.last() += k
-                groupSums[groupSums.lastIndex] = groupSums.last() + keys[k].y
+        var groups = ArrayList<MutableList<Int>>()
+        var explicitBounds: List<Pair<Double, Double>>? = null
+
+        val rh = board.rowHeights
+        if (rh.isNotEmpty() && rh.all { it > 0.0 }) {
+            val sumH = rh.sum()
+            val scale = board.height / sumH
+            val rawTops = DoubleArray(rh.size)
+            val rawBots = DoubleArray(rh.size)
+            val rawGroups = List(rh.size) { ArrayList<Int>() }
+            var acc = 0.0
+            for (r in rh.indices) {
+                rawTops[r] = acc
+                rawBots[r] = if (r == rh.lastIndex) board.height else acc + rh[r] * scale
+                acc = rawBots[r]
+            }
+            for (k in order) {
+                val y = keys[k].y
+                val idx = rawBots.indexOfFirst { y <= it }.let { if (it < 0) rh.lastIndex else it }
+                rawGroups[idx] += k
+            }
+            if (rawGroups.all { it.isNotEmpty() }) {
+                groups = ArrayList(rawGroups)
+                explicitBounds = rh.indices.map { r -> rawTops[r] to rawBots[r] }
             }
         }
+
+        if (groups.isEmpty()) {
+            val groupSums = ArrayList<Double>()
+            for (k in order) {
+                if (groups.isEmpty() || keys[k].y - groupSums.last() / groups.last().size > 0.45) {
+                    groups += mutableListOf(k)
+                    groupSums += keys[k].y
+                } else {
+                    groups.last() += k
+                    groupSums[groupSums.lastIndex] = groupSums.last() + keys[k].y
+                }
+            }
+        }
+
         val rowCount = groups.size
-        val means = groups.indices.map { r -> groupSums[r] / groups[r].size }
+        val means = groups.indices.map { r -> groups[r].sumOf { keys[it].y } / groups[r].size }
         val isRect = board.shape == FreeBoard.SHAPE_RECT
+        fun defaultWidth(key: FreeBoard.Key): Double = when {
+            key.does == "space" -> 2.6
+            key.letters.isNotEmpty() -> 1.0 + 0.08 * minOf(3, key.letters.length - 1)
+            else -> 0.92
+        }
+
         for (r in 0 until rowCount) {
-            val topFrac = if (r == 0) 0.0 else if (isRect) r * board.height / rowCount else (means[r - 1] + means[r]) / 2.0
-            val botFrac = if (r == rowCount - 1) board.height else if (isRect) (r + 1) * board.height / rowCount else (means[r] + means[r + 1]) / 2.0
+            val topFrac = explicitBounds?.get(r)?.first ?: if (r == 0) 0.0 else if (isRect) r * board.height / rowCount else (means[r - 1] + means[r]) / 2.0
+            val botFrac = explicitBounds?.get(r)?.second ?: if (r == rowCount - 1) board.height else if (isRect) (r + 1) * board.height / rowCount else (means[r] + means[r + 1]) / 2.0
             val topPx = boardTop + topFrac * keyHeight
             val botPx = boardTop + botFrac * keyHeight
             val ids = groups[r].sortedWith(compareBy({ keys[it].x }, { keys[it].y }, { it }))
             val cuts = ArrayList<Double>(ids.size + 1).apply { add(0.0) }
-            if (!isRect) {
+            val hasExplicitW = ids.any { keys[it].w > 0.0 }
+            if (!isRect && !hasExplicitW) {
                 // Rectilinear: 1D weighted Voronoi bisectors along X matching board.js
                 val xs = ids.map { k ->
                     val letters = keys[k].letters
@@ -117,15 +153,14 @@ class BoardCells(
                     cuts += maxOf(cuts.last() + 1e-5, frac)
                 }
             } else {
-                // Rectangular: proportional clean blocks respecting key roles and room adjustments
+                // Explicit per-key `w` widths (rectilinear or rect) or proportional `rect` blocks.
                 val units = ids.map { k ->
                     val key = keys[k]
-                    val base = when {
-                        key.does == "space" -> 2.6
-                        key.letters.isNotEmpty() -> 1.0 + 0.08 * minOf(3, key.letters.length - 1)
-                        else -> 0.92
+                    if (hasExplicitW) {
+                        if (key.w > 0.0) key.w else defaultWidth(key)
+                    } else {
+                        defaultWidth(key) * exp(key.room.coerceIn(-24.0, 48.0) / 36.0)
                     }
-                    base * exp(key.room.coerceIn(-24.0, 48.0) / 36.0)
                 }
                 val total = units.sum()
                 var acc = 0.0

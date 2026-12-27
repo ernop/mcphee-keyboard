@@ -113,6 +113,14 @@ object BoardFile {
             append(", \"face\": ")
             text(board.face)
         }
+        if (board.rowHeights.isNotEmpty()) {
+            append(", \"row_heights\": [")
+            board.rowHeights.forEachIndexed { i, rh ->
+                if (i > 0) append(", ")
+                append(rh)
+            }
+            append(']')
+        }
         append(",\n \"keys\": [")
         for ((i, key) in board.keys.withIndex()) {
             append(if (i == 0) "\n" else ",\n").append("  {\"x\": ").append(key.x).append(", \"y\": ").append(key.y)
@@ -122,6 +130,7 @@ object BoardFile {
                 text(value)
             }
             if (key.room != 0.0) append(", \"room\": ").append(key.room)
+            if (key.w > 0.0) append(", \"w\": ").append(key.w)
             append('}')
         }
         append("\n ]}\n")
@@ -140,6 +149,7 @@ object BoardFile {
             var height: Double? = null
             var shape: String = FreeBoard.SHAPE_VORONOI
             var face: String = FreeBoard.FACE_PLAIN
+            var rowHeights: List<Double> = emptyList()
             var keys: List<FreeBoard.Key>? = null
             var format: Double? = null
             fields { field ->
@@ -157,6 +167,7 @@ object BoardFile {
                     "face" -> face = string(field).also {
                         if (it !in FreeBoard.FACES) refuse("The key face \"${shown(it)}\" is unknown. Use one of ${FreeBoard.FACES.joinToString(", ")}.")
                     }
+                    "row_heights" -> rowHeights = numberList(field)
                     "keys" -> keys = keys()
                     else -> refuseHere("a board has no field \"${shown(field)}\"")
                 }
@@ -173,8 +184,25 @@ object BoardFile {
                     keys = (keys ?: missing("keys")).sortedWith(FreeBoard.FROM_THE_TOP),
                     shape = shape,
                     face = face,
+                    rowHeights = rowHeights,
                 ),
             )
+        }
+
+        private fun numberList(field: String): List<Double> {
+            val out = ArrayList<Double>()
+            expect('[', "\"$field\" is not a list")
+            if (next() == ']') refuseHere("\"$field\" is empty")
+            while (true) {
+                if (out.size >= 20) refuse("\"$field\" has too many rows (at most 20).")
+                val v = number(field)
+                if (v <= 0.0 || v > HIGHEST) refuse("Row height ${plain(v)} in \"$field\" must be between 0 and ${plain(HIGHEST)}.")
+                out += v
+                if (next() == ']') break
+                expect(',', "a comma or ] is missing in \"$field\"")
+            }
+            at++
+            return out
         }
 
         private fun keys(): List<FreeBoard.Key> {
@@ -198,12 +226,16 @@ object BoardFile {
             var x: Double? = null
             var y: Double? = null
             var room = 0.0
+            var w = 0.0
             val texts = LinkedHashMap<String, String>()
             fields { field ->
                 when (field) {
                     "x" -> x = number(field)
                     "y" -> y = number(field)
                     "room" -> room = number(field)
+                    "w" -> w = number(field).also {
+                        if (it <= 0.0 || it > 50.0) refuse("Key $place has width \"w\"=${plain(it)}; it must be between 0 and 50.")
+                    }
                     "letters", "does", "types", "long" -> texts[field] = string(field).ifEmpty { refuseHere("\"$field\" is empty") }
                     else -> refuseHere("a key has no field \"${shown(field)}\"")
                 }
@@ -219,6 +251,7 @@ object BoardFile {
                 types = texts["types"].orEmpty(),
                 long = texts["long"].orEmpty(),
                 room = room,
+                w = w,
             )
         }
 

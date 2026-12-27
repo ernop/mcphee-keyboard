@@ -22,6 +22,8 @@ data class FreeBoard(
     val shape: String = SHAPE_VORONOI,
     /** Multi-letter key-face layout style: `plain` (default), `hero`, `compass`, `flow`, or `spectrum`. */
     val face: String = FACE_PLAIN,
+    /** Optional per-row heights in key-height units (for rectilinear/rect modes). Empty = auto. */
+    val rowHeights: List<Double> = emptyList(),
 ) {
     /** What it does is said by one of [letters], [does] and [types]; the other two are empty. */
     data class Key(
@@ -39,6 +41,8 @@ data class FreeBoard(
         val long: String = "",
         /** Added to the weight that the key has by what it does ([com.fuseki.mcpheekeyboard.ui.KeyBorders]). */
         val room: Double = 0.0,
+        /** Optional explicit relative width weight in rectilinear/rect modes (0 = auto). */
+        val w: Double = 0.0,
     ) {
         /** The key as every layout has it. */
         val def: KeyDef
@@ -72,8 +76,16 @@ data class FreeBoard(
                 bits(key.y)
                 bits(key.room)
                 append(key.letters).append('|').append(key.does).append('|').append(key.types).append('|').append(key.long)
+                if (key.w > 0.0) {
+                    append("|w=")
+                    bits(key.w)
+                }
             }
             if (shape != SHAPE_VORONOI) append("\nshape=").append(shape)
+            if (rowHeights.isNotEmpty()) {
+                append("\nrows=")
+                for (rh in rowHeights) bits(rh)
+            }
         }
         val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
         GEOMETRY_ID_SCHEME + digest.joinToString("") { "%02x".format(it) }.take(16)

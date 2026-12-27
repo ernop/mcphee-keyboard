@@ -89,6 +89,7 @@ It is JSON in UTF-8. The order of the keys says nothing.
 | `height` | in key heights, up to 10 |
 | `shape` | optional: `voronoi` (default), `rectilinear` (stepped rows), or `rect` (uniform rows) |
 | `face` | optional: `plain` (default), `hero`, `compass`, `flow`, or `spectrum` multi-letter layout |
+| `row_heights` | optional list of per-row heights in key-height units (for rectilinear/rect modes) |
 | `keys` | the list of keys |
 
 | Field of a key | |
@@ -100,6 +101,7 @@ It is JSON in UTF-8. The order of the keys says nothing.
 | `types` | a mark: one character that is not a letter from a to z |
 | `long` | the characters that a long press offers, for a key that types a mark or has one letter. A key with several letters offers these |
 | `room` | added to the weight; 0 if not given |
+| `w` | optional positive relative width weight for rectilinear/rect modes |
 
 A key has one of `letters`, `does` and `types`.
 
