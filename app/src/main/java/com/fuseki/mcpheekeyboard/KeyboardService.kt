@@ -3707,10 +3707,12 @@ class KeyboardService :
         if (!isUserUnlocked()) return
         recordUiTelemetry("panel_settings", "open")
         setAsideVoiceDictation()
-        val intent = Intent(this, SettingsActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (layoutChangerOpen) {
+            layoutChangerOpen = false
+            prefsStore.layoutChangerOpen = false
+            syncDrawerVisibility()
         }
-        startActivity(intent)
+        openOverTheApp(Intent(this, KeyboardSettingsActivity::class.java))
     }
 
     override fun onToggleLayoutChanger() {
@@ -3790,134 +3792,6 @@ class KeyboardService :
      */
     private fun openOverTheApp(intent: Intent) {
         startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
-    }
-
-    override fun onSelectHeightPreset(preset: PrefsStore.HeightPreset) {
-        if (prefsStore.heightPreset == preset) return
-        prefsStore.heightPreset = preset
-        recordUiTelemetry("layout_changer_height", "select", settingSummary = preset.id)
-    }
-
-    override fun onSelectTouchAdaptMode(mode: PrefsStore.TouchAdaptMode) {
-        if (prefsStore.touchAdaptMode == mode) return
-        prefsStore.touchAdaptMode = mode
-        recordUiTelemetry("layout_changer_touch_adapt", "select", settingSummary = mode.id)
-    }
-
-    override fun onToggleLettersFollow() {
-        val withMergedKeys = chosenLayoutHasMergedKeys
-        val next = !prefsStore.lettersFollow(withMergedKeys)
-        prefsStore.setLettersFollow(withMergedKeys, next)
-        recordUiTelemetry(
-            "layout_changer_letters_follow",
-            if (next) "enable" else "disable",
-            settingSummary = if (withMergedKeys) "merged_keys" else "single_keys",
-        )
-    }
-
-    override fun onToggleNumberRow() {
-        val next = !prefsStore.numberRowEnabled
-        prefsStore.numberRowEnabled = next
-        recordUiTelemetry("layout_changer_number_row", if (next) "enable" else "disable")
-    }
-
-    override fun onToggleToolRow() {
-        val next = !prefsStore.showToolRow
-        prefsStore.showToolRow = next
-        recordUiTelemetry("layout_changer_tool_row", if (next) "enable" else "disable")
-    }
-
-    override fun onToggleSuggestionRow() {
-        val next = !prefsStore.showSuggestionRow
-        prefsStore.showSuggestionRow = next
-        recordUiTelemetry("layout_changer_suggestion_row", if (next) "enable" else "disable")
-    }
-
-    override fun onToggleAlphabeticalWithinKey() {
-        val next = !prefsStore.alphabeticalWithinKey
-        prefsStore.alphabeticalWithinKey = next
-        recordUiTelemetry("layout_changer_alphabetical_keys", if (next) "enable" else "disable")
-    }
-
-    override fun onToggleSpreadKeyLetters() {
-        val next = !prefsStore.spreadKeyLetters
-        prefsStore.spreadKeyLetters = next
-        recordUiTelemetry("layout_changer_spread_keys", if (next) "enable" else "disable")
-    }
-
-    override fun onToggleVowelAccent() {
-        val next = !prefsStore.vowelAccentEnabled
-        prefsStore.vowelAccentEnabled = next
-        recordUiTelemetry("layout_changer_vowel_accent", if (next) "enable" else "disable")
-    }
-
-    override fun onToggleMuteRareLetters() {
-        val next = !prefsStore.muteRareLetters
-        prefsStore.muteRareLetters = next
-        recordUiTelemetry("layout_changer_mute_rare", if (next) "enable" else "disable")
-    }
-
-    override fun onToggleAlwaysUppercaseKeys() {
-        val next = !prefsStore.alwaysUppercaseKeys
-        prefsStore.alwaysUppercaseKeys = next
-        recordUiTelemetry("layout_changer_always_caps", if (next) "enable" else "disable")
-    }
-
-    override fun onToggleCenterDot() {
-        val next = !prefsStore.centerDotEnabled
-        prefsStore.centerDotEnabled = next
-        recordUiTelemetry("layout_changer_center_dot", if (next) "enable" else "disable")
-    }
-
-    override fun onAdjustToolRowHeight(deltaDp: Int) {
-        val board = prefsStore.qwertyDesign.board
-        val current = board?.toolRowDp?.takeIf { it > 0 } ?: prefsStore.toolRowHeightDp
-        val next = (current + deltaDp).coerceIn(
-            com.fuseki.mcpheekeyboard.board.FreeBoard.MIN_TOOL_ROW_DP,
-            com.fuseki.mcpheekeyboard.board.FreeBoard.MAX_TOOL_ROW_DP,
-        )
-        if (next == current) return
-        if (board != null && board.toolRowDp > 0) {
-            prefsStore.addBoard(board.copy(toolRowDp = if (next == com.fuseki.mcpheekeyboard.board.FreeBoard.DEFAULT_TOOL_ROW_DP) 0 else next))
-        }
-        prefsStore.toolRowHeightDp = next
-        recordUiTelemetry("layout_changer_tool_row_height", "select", settingSummary = "${next}dp")
-    }
-
-    override fun onToggleShiftUpLevelsArrows() {
-        val next = !prefsStore.shiftUpLevelsArrows
-        prefsStore.shiftUpLevelsArrows = next
-        recordUiTelemetry("layout_changer_shift_arrows", if (next) "enable" else "disable")
-    }
-
-    override fun onToggleShiftUpLevelsDelete() {
-        val next = !prefsStore.shiftUpLevelsDelete
-        prefsStore.shiftUpLevelsDelete = next
-        recordUiTelemetry("layout_changer_shift_delete", if (next) "enable" else "disable")
-    }
-
-    override fun onToggleSlideTyping() {
-        val next = !prefsStore.slideTypingEnabled
-        prefsStore.slideTypingEnabled = next
-        recordUiTelemetry("layout_changer_slide", if (next) "enable" else "disable")
-    }
-
-    override fun onToggleAutoCorrect() {
-        val next = !prefsStore.autoCorrectEnabled
-        prefsStore.autoCorrectEnabled = next
-        recordUiTelemetry("layout_changer_autocorrect", if (next) "enable" else "disable")
-    }
-
-    override fun onToggleAutoCap() {
-        val next = !prefsStore.autoCapEnabled
-        prefsStore.autoCapEnabled = next
-        recordUiTelemetry("layout_changer_autocap", if (next) "enable" else "disable")
-    }
-
-    override fun onToggleHaptics() {
-        val next = !prefsStore.hapticsEnabled
-        prefsStore.hapticsEnabled = next
-        recordUiTelemetry("layout_changer_haptics", if (next) "enable" else "disable")
     }
 
     override fun onCloseLayoutChanger() {
@@ -8372,25 +8246,7 @@ class KeyboardService :
             KeyboardChangerState.Snapshot(
                 design = prefsStore.qwertyDesign,
                 previousDesign = prefsStore.previousQwertyDesign,
-                heightPreset = prefsStore.heightPreset,
-                numberRowEnabled = prefsStore.numberRowEnabled,
-                showToolRow = prefsStore.showToolRow,
-                showSuggestionRow = prefsStore.showSuggestionRow,
-                alphabeticalWithinKey = prefsStore.alphabeticalWithinKey,
-                spreadKeyLetters = prefsStore.spreadKeyLetters,
-                vowelAccentEnabled = prefsStore.vowelAccentEnabled,
-                muteRareLetters = prefsStore.muteRareLetters,
-                alwaysUppercaseKeys = prefsStore.alwaysUppercaseKeys,
-                centerDotEnabled = prefsStore.centerDotEnabled,
-                toolRowHeightDp = prefsStore.qwertyDesign.board?.toolRowDp?.takeIf { it > 0 } ?: prefsStore.toolRowHeightDp,
-                shiftUpLevelsArrows = prefsStore.shiftUpLevelsArrows,
-                shiftUpLevelsDelete = prefsStore.shiftUpLevelsDelete,
-                touchAdaptMode = prefsStore.touchAdaptMode,
-                lettersFollow = prefsStore.lettersFollow(chosenLayoutHasMergedKeys),
                 slideTypingEnabled = prefsStore.slideTypingEnabled,
-                autoCorrectEnabled = prefsStore.autoCorrectEnabled,
-                autoCapEnabled = prefsStore.autoCapEnabled,
-                hapticsEnabled = prefsStore.hapticsEnabled,
                 layoutStats = latestLayoutStats,
                 pinnedDesigns = prefsStore.pinnedDesigns(),
             ),

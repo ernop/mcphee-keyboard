@@ -15,11 +15,12 @@ import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.R
 
 /**
- * Live 2-layer keyboard-changing dock positioned directly above the active typing keys:
- * - Everyday compact dock: `[◀][▶]`, active layout summary, `[⇄ B]` A/B swap, `[Train]`, `[⚙]`,
- *   `[Done]`, pinned favorites strip, and `[Catalog ▾]` toggle.
- * - Collapsible Family & Lab Catalog: filterable by Active / family / All (19), each layout shown
- *   with a lightweight [LayoutMiniMapView], live telemetry stats, `[Pin]`, and `[Train]`.
+ * Compact layout-switching dock positioned directly above the active typing keys:
+ * - Everyday compact dock: `[◀][▶]`, active layout summary, `[⇄ Prev]` A/B swap, `[Train]`,
+ *   `[⚙ Settings]` (opens the full-screen Keyboard Settings window), `[Done]`, pinned favorites
+ *   strip, and `[Catalog ▾]` toggle.
+ * - Collapsible Family & Lab Catalog: filterable by Active / family / All, each layout shown with
+ *   a lightweight [LayoutMiniMapView], live telemetry stats, `[Pin]`, and `[Train]`.
  */
 class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
 
@@ -29,25 +30,6 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         fun onSwapPreviousDesign()
         fun onTogglePinDesign(design: PrefsStore.QwertyDesign) {}
         fun onTrainDesign(design: PrefsStore.QwertyDesign) {}
-        fun onSelectHeightPreset(preset: PrefsStore.HeightPreset)
-        fun onToggleNumberRow()
-        fun onToggleToolRow() {}
-        fun onToggleSuggestionRow() {}
-        fun onToggleAlphabeticalWithinKey() {}
-        fun onToggleSpreadKeyLetters() {}
-        fun onToggleVowelAccent() {}
-        fun onToggleMuteRareLetters() {}
-        fun onToggleAlwaysUppercaseKeys() {}
-        fun onToggleCenterDot() {}
-        fun onAdjustToolRowHeight(deltaDp: Int) {}
-        fun onToggleShiftUpLevelsArrows() {}
-        fun onToggleShiftUpLevelsDelete() {}
-        fun onSelectTouchAdaptMode(mode: PrefsStore.TouchAdaptMode)
-        fun onToggleLettersFollow()
-        fun onToggleSlideTyping()
-        fun onToggleAutoCorrect()
-        fun onToggleAutoCap()
-        fun onToggleHaptics()
         fun onOpenSettings()
         fun onCloseLayoutChanger()
     }
@@ -99,27 +81,6 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
     private val catalogListContainer: LinearLayout
     private var catalogExpanded: Boolean = false
     private var selectedFilter: CatalogFilter = CatalogFilter.ACTIVE
-
-    private val heightPills = LinkedHashMap<PrefsStore.HeightPreset, StyledPill>()
-    private val numRowPill: StyledPill
-    private val toolRowPill: StyledPill
-    private val toolRowShorterPill: StyledPill
-    private val toolRowTallerPill: StyledPill
-    private val suggestRowPill: StyledPill
-    private val alphaKeysPill: StyledPill
-    private val spreadPill: StyledPill
-    private val vowelAccentPill: StyledPill
-    private val dimRarePill: StyledPill
-    private val capsKeysPill: StyledPill
-    private val centerDotPill: StyledPill
-    private val shiftArrowsPill: StyledPill
-    private val shiftDeletePill: StyledPill
-    private val adaptPills = LinkedHashMap<PrefsStore.TouchAdaptMode, StyledPill>()
-    private val lettersFollowPill: StyledPill
-    private val swipePill: StyledPill
-    private val autoCorrectPill: StyledPill
-    private val autoCapPill: StyledPill
-    private val hapticsPill: StyledPill
 
     private var lastSnapshot: KeyboardChangerState.Snapshot? = null
     private var lastScrolledDesign: PrefsStore.QwertyDesign? = null
@@ -179,11 +140,11 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         }
         headerRow.addView(trainBtn.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
 
-        val settingsBtn = makePill("\u2699", minW = dp(30), padH = dp(6), heightPx = dp(30), textSp = 13f) {
+        val settingsBtn = makePill("\u2699 Settings", minW = dp(74), padH = dp(8), heightPx = dp(30), textSp = 11.5f) {
             listener?.onOpenSettings()
         }.also {
-            it.view.contentDescription = "Open full keyboard settings"
-            applyStyle(it, bg = cardColor, fg = textPrimary, bold = false, stroke = borderColor)
+            it.view.contentDescription = "Open full-screen Keyboard Settings window"
+            applyStyle(it, bg = cardColor, fg = textPrimary, bold = true, stroke = borderColor)
         }
         headerRow.addView(settingsBtn.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
 
@@ -302,146 +263,8 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         addView(infoCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             marginStart = dp(4)
             marginEnd = dp(4)
-            bottomMargin = dp(3)
+            bottomMargin = dp(4)
         })
-
-        // Band 3 (36dp): Live geometry & typing feel toggles
-        val optionsRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(2), dp(4), dp(4))
-        }
-        PrefsStore.HeightPreset.entries.forEachIndexed { idx, preset ->
-            val pill = makePill(preset.label, minW = dp(52), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-                listener?.onSelectHeightPreset(preset)
-            }
-            heightPills[preset] = pill
-            optionsRow.addView(
-                pill.view,
-                LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply {
-                    marginEnd = if (idx == PrefsStore.HeightPreset.entries.lastIndex) dp(3) else dp(4)
-                },
-            )
-        }
-        optionsRow.addView(makeVerticalDivider(dp(18)))
-
-        numRowPill = makePill("Num Row", minW = dp(62), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleNumberRow()
-        }
-        optionsRow.addView(numRowPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        toolRowPill = makePill("Tools Row", minW = dp(68), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleToolRow()
-        }
-        optionsRow.addView(toolRowPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        toolRowShorterPill = makePill("Tools \u2212", minW = dp(52), padH = dp(7), heightPx = dp(30), textSp = 12f) {
-            listener?.onAdjustToolRowHeight(-6)
-        }.also { it.view.contentDescription = "Make Tools Row shorter" }
-        optionsRow.addView(toolRowShorterPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
-
-        toolRowTallerPill = makePill("Tools +", minW = dp(52), padH = dp(7), heightPx = dp(30), textSp = 12f) {
-            listener?.onAdjustToolRowHeight(+6)
-        }.also { it.view.contentDescription = "Make Tools Row taller" }
-        optionsRow.addView(toolRowTallerPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        suggestRowPill = makePill("Suggest Row", minW = dp(78), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleSuggestionRow()
-        }
-        optionsRow.addView(suggestRowPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        alphaKeysPill = makePill("A-Z Keys", minW = dp(64), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleAlphabeticalWithinKey()
-        }
-        optionsRow.addView(alphaKeysPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        spreadPill = makePill("Spread", minW = dp(56), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleSpreadKeyLetters()
-        }
-        optionsRow.addView(spreadPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        vowelAccentPill = makePill("Vowels", minW = dp(56), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleVowelAccent()
-        }
-        optionsRow.addView(vowelAccentPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        dimRarePill = makePill("Dim Rare", minW = dp(66), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleMuteRareLetters()
-        }
-        optionsRow.addView(dimRarePill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        capsKeysPill = makePill("CAPS", minW = dp(48), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleAlwaysUppercaseKeys()
-        }
-        optionsRow.addView(capsKeysPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        centerDotPill = makePill("Center Dot", minW = dp(72), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleCenterDot()
-        }.also { it.view.contentDescription = "Show subtle center dot in middle of each letter key" }
-        optionsRow.addView(centerDotPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        shiftArrowsPill = makePill("Shift\u2192Word", minW = dp(78), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleShiftUpLevelsArrows()
-        }.also { it.view.contentDescription = "Shift plus arrows move by whole word or line" }
-        optionsRow.addView(shiftArrowsPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        shiftDeletePill = makePill("Shift\u2192DelW", minW = dp(78), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleShiftUpLevelsDelete()
-        }.also { it.view.contentDescription = "Shift plus Backspace or Del deletes a whole word" }
-        optionsRow.addView(shiftDeletePill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
-        optionsRow.addView(makeVerticalDivider(dp(18)))
-
-        PrefsStore.TouchAdaptMode.entries.forEachIndexed { idx, mode ->
-            val short = when (mode) {
-                PrefsStore.TouchAdaptMode.OFF -> "Uniform"
-                PrefsStore.TouchAdaptMode.INVISIBLE -> "Invis Adapt"
-                PrefsStore.TouchAdaptMode.VISIBLE -> "Vis Adapt"
-                PrefsStore.TouchAdaptMode.DIAGNOSTIC -> "Diag Dots"
-            }
-            val pill = makePill(short, minW = dp(56), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-                listener?.onSelectTouchAdaptMode(mode)
-            }
-            adaptPills[mode] = pill
-            optionsRow.addView(
-                pill.view,
-                LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply {
-                    marginEnd = if (idx == PrefsStore.TouchAdaptMode.entries.lastIndex) dp(3) else dp(4)
-                },
-            )
-        }
-        optionsRow.addView(makeVerticalDivider(dp(18)))
-
-        lettersFollowPill = makePill("Follow the word", minW = dp(92), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleLettersFollow()
-        }.also { it.view.contentDescription = "Letters while typing follow the word, on boards of this kind" }
-        optionsRow.addView(lettersFollowPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        swipePill = makePill("Swipe", minW = dp(52), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleSlideTyping()
-        }
-        optionsRow.addView(swipePill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        autoCorrectPill = makePill("AutoCorrect", minW = dp(72), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleAutoCorrect()
-        }
-        optionsRow.addView(autoCorrectPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        autoCapPill = makePill("AutoCap", minW = dp(58), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleAutoCap()
-        }
-        optionsRow.addView(autoCapPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
-
-        hapticsPill = makePill("Haptics", minW = dp(54), padH = dp(8), heightPx = dp(30), textSp = 12f) {
-            listener?.onToggleHaptics()
-        }
-        optionsRow.addView(hapticsPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)))
-
-        val optionsScroll = HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(optionsRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
-        }
-        addView(optionsScroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
 
         val bottomDivider = View(context).apply {
             setBackgroundColor(borderColor)
@@ -506,68 +329,6 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         if (catalogExpanded) {
             renderCatalog()
         }
-
-        heightPills.forEach { (preset, pill) ->
-            val selected = preset == snapshot.heightPreset
-            applyStyle(
-                pill = pill,
-                bg = if (selected) accentColor else cardColor,
-                fg = if (selected) textOnAccent else textPrimary,
-                bold = selected,
-                stroke = if (selected) null else borderColor,
-            )
-        }
-
-        applyToggleStyle(numRowPill, snapshot.numberRowEnabled)
-        applyToggleStyle(toolRowPill, snapshot.showToolRow)
-        toolRowPill.view.text = if (snapshot.showToolRow) "Tools ${snapshot.toolRowHeightDp}dp" else "Tools Row"
-        applyStyle(toolRowShorterPill, bg = cardColor, fg = textPrimary, bold = false, stroke = borderColor)
-        applyStyle(toolRowTallerPill, bg = cardColor, fg = textPrimary, bold = false, stroke = borderColor)
-        toolRowShorterPill.view.alpha = if (snapshot.showToolRow && snapshot.toolRowHeightDp > com.fuseki.mcpheekeyboard.board.FreeBoard.MIN_TOOL_ROW_DP) 1f else 0.45f
-        toolRowTallerPill.view.alpha = if (snapshot.showToolRow && snapshot.toolRowHeightDp < com.fuseki.mcpheekeyboard.board.FreeBoard.MAX_TOOL_ROW_DP) 1f else 0.45f
-        applyToggleStyle(suggestRowPill, snapshot.showSuggestionRow)
-        applyToggleStyle(alphaKeysPill, snapshot.alphabeticalWithinKey)
-        applyToggleStyle(spreadPill, snapshot.spreadKeyLetters)
-        applyToggleStyle(vowelAccentPill, snapshot.vowelAccentEnabled)
-        applyToggleStyle(dimRarePill, snapshot.muteRareLetters)
-        applyToggleStyle(capsKeysPill, snapshot.alwaysUppercaseKeys)
-        applyToggleStyle(centerDotPill, snapshot.centerDotEnabled)
-        applyToggleStyle(shiftArrowsPill, snapshot.shiftUpLevelsArrows)
-        applyToggleStyle(shiftDeletePill, snapshot.shiftUpLevelsDelete)
-
-        adaptPills.forEach { (mode, pill) ->
-            val selected = mode == snapshot.touchAdaptMode
-            applyStyle(
-                pill = pill,
-                bg = if (selected) accentColor else cardColor,
-                fg = if (selected) textOnAccent else textPrimary,
-                bold = selected,
-                stroke = if (selected) null else borderColor,
-            )
-        }
-
-        // Letters are read only where Space may change words.
-        lettersFollowPill.view.alpha = if (snapshot.autoCorrectEnabled) 1f else 0.48f
-        applyToggleStyle(lettersFollowPill, snapshot.lettersFollow)
-
-        val swipeSupported = snapshot.design.supportsQwertySwipe
-        val swipeLabel = if (swipeSupported) "Swipe" else "Swipe (QW)"
-        if (swipePill.view.text?.toString() != swipeLabel) {
-            swipePill.view.text = swipeLabel
-        }
-        swipePill.view.alpha = if (swipeSupported) 1f else 0.48f
-        val swipeActive = swipeSupported && snapshot.slideTypingEnabled
-        applyStyle(
-            pill = swipePill,
-            bg = if (swipeActive) accentColor else cardColor,
-            fg = if (swipeActive) textOnAccent else if (swipeSupported) textPrimary else textSecondary,
-            bold = swipeActive,
-            stroke = if (swipeActive) null else borderColor,
-        )
-
-        applyToggleStyle(autoCorrectPill, snapshot.autoCorrectEnabled)
-        applyToggleStyle(autoCapPill, snapshot.autoCapEnabled)
-        applyToggleStyle(hapticsPill, snapshot.hapticsEnabled)
 
         if (designChanged || lastScrolledDesign != snapshot.design) {
             lastScrolledDesign = snapshot.design
@@ -723,16 +484,6 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun applyToggleStyle(pill: StyledPill, active: Boolean) {
-        applyStyle(
-            pill = pill,
-            bg = if (active) accentColor else cardColor,
-            fg = if (active) textOnAccent else textPrimary,
-            bold = active,
-            stroke = if (active) null else borderColor,
-        )
-    }
-
     private fun makePill(
         label: String,
         minW: Int,
@@ -778,14 +529,6 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         val tf = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         if (pill.view.typeface != tf) {
             pill.view.typeface = tf
-        }
-    }
-
-    private fun makeVerticalDivider(heightPx: Int): View = View(context).apply {
-        setBackgroundColor(borderColor)
-        layoutParams = LayoutParams(strokePx, heightPx).apply {
-            marginStart = dp(2)
-            marginEnd = dp(6)
         }
     }
 

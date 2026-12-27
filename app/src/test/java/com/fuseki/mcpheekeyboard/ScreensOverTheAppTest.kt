@@ -28,7 +28,10 @@ class ScreensOverTheAppTest {
         val opened = Regex("""Intent\(this, (\w+)::class\.java\)""").findAll(service).map { it.groupValues[1] }.toSet()
         val overTheApp = Regex("""openOverTheApp\(\s*Intent\(this, (\w+)::class\.java\)""").findAll(service)
             .map { it.groupValues[1] }.toSet()
-        assertEquals(setOf("HandwritingOutputActivity", "ClipboardHistoryActivity", "KeyboardTrainerActivity"), overTheApp)
+        assertEquals(
+            setOf("HandwritingOutputActivity", "ClipboardHistoryActivity", "KeyboardTrainerActivity", "KeyboardSettingsActivity"),
+            overTheApp,
+        )
         assertEquals(setOf("SettingsActivity", "WritingComposerActivity"), opened - overTheApp)
         assertTrue(
             "startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))" in

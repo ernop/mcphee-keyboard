@@ -94,6 +94,14 @@
             android:theme="@style/Theme.McPheeKeyboard" />
 
         <activity
+            android:name=".KeyboardSettingsActivity"
+            android:exported="false"
+            android:label="Keyboard Settings"
+            android:autoRemoveFromRecents="true"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:theme="@style/Theme.McPheeKeyboard" />
+
+        <activity
             android:name=".writing.WritingComposerActivity"
             android:exported="true"
             android:label="McPhee Writer"

@@ -25,6 +25,7 @@ class ScrollingPageTest {
         assertTrue("setContentView(page)" in source("SettingsActivity.kt"))
         assertTrue(Regex("""val page = framed\(""").containsMatchIn(source("SettingsActivity.kt")))
         assertTrue("return framed(scroll)" in source("trainer/KeyboardTrainerActivity.kt"))
+        assertTrue("return framed(scroll)" in source("KeyboardSettingsActivity.kt"))
     }
 
     /** A guard switched on while the keyboard is open would be asked before the keyboard. */

@@ -161,16 +161,7 @@ class LayoutScreenshotTest {
                         KeyboardChangerState.Snapshot(
                             design = spec.design,
                             previousDesign = PrefsStore.QwertyDesign.COMPACT_16_LOCAL,
-                            heightPreset = PrefsStore.HeightPreset.TALL,
-                            numberRowEnabled = false,
-                            vowelAccentEnabled = spec.vowelAccentEnabled,
-                            muteRareLetters = spec.muteRareLetters,
-                            touchAdaptMode = spec.touchAdaptMode,
-                            lettersFollow = KeyboardLayout.computeKeyGeometry(spec.design).hasMergedKeys,
                             slideTypingEnabled = true,
-                            autoCorrectEnabled = true,
-                            autoCapEnabled = true,
-                            hapticsEnabled = false,
                             layoutStats = realLayoutStats,
                         ),
                     )

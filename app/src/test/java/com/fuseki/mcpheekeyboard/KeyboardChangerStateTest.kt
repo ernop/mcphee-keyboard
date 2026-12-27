@@ -90,14 +90,7 @@ class KeyboardChangerStateTest {
         val snap = KeyboardChangerState.Snapshot(
             design = PrefsStore.QwertyDesign.ERGO_PERSONAL,
             previousDesign = PrefsStore.QwertyDesign.MERGE_03_JK,
-            heightPreset = PrefsStore.HeightPreset.TALL,
-            numberRowEnabled = true,
-            touchAdaptMode = PrefsStore.TouchAdaptMode.VISIBLE,
-            lettersFollow = false,
             slideTypingEnabled = true,
-            autoCorrectEnabled = true,
-            autoCapEnabled = true,
-            hapticsEnabled = true,
             pinnedDesigns = KeyboardChangerState.activeDesigns(),
         )
         assertEquals(PrefsStore.QwertyDesign.MERGE_03_JK, snap.swapTarget)

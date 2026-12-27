@@ -59,8 +59,8 @@ class LettersWhileTypingSettingTest {
         assertTrue("val hasMergedKeys = board.hasMergedKeys" in follow)
         assertTrue("return prefsStore.lettersFollow(hasMergedKeys) && (hasMergedKeys || !isWide)" in follow)
         assertTrue("lettersFollow = lettersFollow()" in ServiceSource.function("wordRules"))
-        val toggle = ServiceSource.function("onToggleLettersFollow")
-        assertTrue("the layout bar switches the one for the layout chosen there", "prefsStore.setLettersFollow(withMergedKeys, next)" in toggle)
-        assertTrue("val withMergedKeys = chosenLayoutHasMergedKeys" in toggle)
+        val settingsWindow = ServiceSource.main.resolve("KeyboardSettingsActivity.kt").readText()
+        assertTrue("the settings window switches the one for the layout chosen", "prefsStore.setLettersFollow(withMergedKeys = merged, follow = checked)" in settingsWindow)
+        assertTrue("val merged = KeyboardLayout.computeKeyGeometry(prefsStore.qwertyDesign).hasMergedKeys" in settingsWindow)
     }
 }
