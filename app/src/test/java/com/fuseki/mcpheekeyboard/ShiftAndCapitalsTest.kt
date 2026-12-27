@@ -29,9 +29,13 @@ class ShiftAndCapitalsTest {
         assertEquals(ShiftMode.CAPS_LOCK, sm.applyAutoShift(ShiftMode.OFF))
         assertEquals(ShiftMode.OFF, sm.onShiftTap(2000L))
 
-        // Slow second tap -> turns OFF instead of CAPS_LOCK
+        // Slow 3-state manual cycle: OFF -> SHIFTED -> CAPS_LOCK -> OFF at any tap interval
         assertEquals(ShiftMode.SHIFTED, sm.onShiftTap(3000L))
-        assertEquals(ShiftMode.OFF, sm.onShiftTap(3600L))
+        assertEquals(ShiftMode.CAPS_LOCK, sm.onShiftTap(3600L))
+        assertEquals(ShiftMode.CAPS_LOCK, sm.onCharacterCommitted())
+        assertEquals(ShiftMode.CAPS_LOCK, sm.onShiftUpLevelAction(consumeOneShot = true))
+        assertEquals(ShiftMode.OFF, sm.onShiftTap(5000L))
+        assertEquals(ShiftMode.SHIFTED, sm.onShiftTap(6000L))
     }
 
     @Test

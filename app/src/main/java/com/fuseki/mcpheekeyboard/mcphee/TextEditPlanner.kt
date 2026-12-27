@@ -1281,17 +1281,26 @@ class ShiftStateMachine(
         return mode
     }
 
-    /** A tap turns capitals on or off; a second one at once locks them, whatever the first did. */
+    /**
+     * Tapping Shift cycles through all three states regardless of tap speed:
+     * OFF -> SHIFTED (one letter or one Shift-modified action) -> CAPS_LOCK (always on) -> OFF.
+     * When automatic sentence/field capitalization engaged SHIFTED (`!isSetByHand`), the first tap
+     * cancels it to OFF (and a quick second tap within [doubleTapWindowMs] still locks CAPS_LOCK).
+     */
     fun onShiftTap(nowMs: Long): ShiftMode {
         val isDoubleTap = lastShiftTapMs?.let { nowMs - it in 0..doubleTapWindowMs } == true
-        lastShiftTapMs = nowMs.takeUnless { isDoubleTap || mode == ShiftMode.CAPS_LOCK }
-        mode = when {
+        val wasCapsLock = mode == ShiftMode.CAPS_LOCK
+        val nextMode = when {
+            wasCapsLock -> ShiftMode.OFF
+            mode == ShiftMode.SHIFTED && isSetByHand -> ShiftMode.CAPS_LOCK
             isDoubleTap -> ShiftMode.CAPS_LOCK
             mode == ShiftMode.OFF -> ShiftMode.SHIFTED
             else -> ShiftMode.OFF
         }
+        lastShiftTapMs = nowMs.takeUnless { nextMode == ShiftMode.CAPS_LOCK || wasCapsLock }
+        mode = nextMode
         isSetByHand = true
-        isLockedByHand = isDoubleTap
+        isLockedByHand = nextMode == ShiftMode.CAPS_LOCK
         tapCaret = null
         return mode
     }

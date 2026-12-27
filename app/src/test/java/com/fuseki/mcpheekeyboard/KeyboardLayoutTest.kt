@@ -90,7 +90,11 @@ class KeyboardLayoutTest {
 
         for (mainLayout in listOf(KeyboardLayout.QWERTY, KeyboardLayout.SYMBOLS_1, KeyboardLayout.SYMBOLS_2)) {
             val spaceKey = mainLayout.getRows(false).flatten().first { it.code == KeyCode.SPACE }
-            val expected = if (mainLayout == KeyboardLayout.QWERTY) 4.55f else 4.5f
+            val expected = when (mainLayout) {
+                KeyboardLayout.QWERTY -> 4.55f
+                KeyboardLayout.SYMBOLS_1 -> 1.9f
+                else -> 4.5f
+            }
             assertEquals("${mainLayout.name} spacebar width", expected, spaceKey.width, 1e-4f)
         }
         assertEquals("QWERTY bottom row should have 6 spacious keys", 6, qwerty.last().size)
@@ -121,13 +125,37 @@ class KeyboardLayoutTest {
                 assertEquals("QWERTY (num=$includeNum) row width should sum to 10.0", 10.0, sum, 1e-4)
             }
         }
-        for (symLayout in listOf(KeyboardLayout.SYMBOLS_1, KeyboardLayout.SYMBOLS_2)) {
-            val rows = symLayout.getRows(false)
-            assertEquals(10.0, rows[0].sumOf { it.width.toDouble() }, 1e-4)
-            assertEquals(9.0, rows[1].sumOf { it.width.toDouble() }, 1e-4)
-            assertEquals(10.0, rows[2].sumOf { it.width.toDouble() }, 1e-4)
-            assertEquals(10.0, rows[3].sumOf { it.width.toDouble() }, 1e-4)
+        val sym1Rows = KeyboardLayout.SYMBOLS_1.getRows(false)
+        assertEquals(4, sym1Rows.size)
+        for ((idx, row) in sym1Rows.withIndex()) {
+            assertEquals("SYMBOLS_1 row $idx width sum", 10.0, row.sumOf { it.width.toDouble() }, 1e-4)
         }
+        // Verify vertical computer numpad block: 7-8-9 / 4-5-6 / 1-2-3 / 0-. aligned in columns
+        assertEquals(listOf("7", "8", "9"), sym1Rows[0].filter { it.label in "0".."9" }.map { it.label })
+        assertEquals(listOf("4", "5", "6"), sym1Rows[1].filter { it.label in "0".."9" }.map { it.label })
+        assertEquals(listOf("1", "2", "3"), sym1Rows[2].filter { it.label in "0".."9" }.map { it.label })
+        assertEquals(listOf("0"), sym1Rows[3].filter { it.label in "0".."9" }.map { it.label })
+        for (digit in listOf("1", "2", "3", "4", "5", "6", "7", "8", "9")) {
+            val key = sym1Rows.flatten().first { it.label == digit }
+            assertTrue("Numpad digit $digit should be large (>= 1.4f)", key.width >= 1.4f)
+        }
+        val zeroKey = sym1Rows[3].first { it.label == "0" }
+        assertTrue("Numpad 0 should be double-wide (>= 2.8f)", zeroKey.width >= 2.8f)
+        // Verify core punctuation & full symbol coverage across SYMBOLS_1 + SYMBOLS_2
+        val sym1Labels = sym1Rows.flatten().map { it.label }.toSet()
+        for (ch in listOf("@", "#", "$", "-", "(", ")", ":", "/", "\"", "'", "!", "?", ",", ".")) {
+            assertTrue("SYMBOLS_1 missing punctuation $ch", ch in sym1Labels)
+        }
+        val allSymLabels = sym1Labels + KeyboardLayout.SYMBOLS_2.getRows(false).flatten().map { it.label }
+        for (ch in listOf("+", "*", ";", "%", "&", "=", "_", "<", ">", "\\", "|", "~", "`", "^", "{", "}", "[", "]")) {
+            assertTrue("Symbols pages missing $ch", ch in allSymLabels)
+        }
+
+        val sym2Rows = KeyboardLayout.SYMBOLS_2.getRows(false)
+        assertEquals(10.0, sym2Rows[0].sumOf { it.width.toDouble() }, 1e-4)
+        assertEquals(9.0, sym2Rows[1].sumOf { it.width.toDouble() }, 1e-4)
+        assertEquals(10.0, sym2Rows[2].sumOf { it.width.toDouble() }, 1e-4)
+        assertEquals(10.0, sym2Rows[3].sumOf { it.width.toDouble() }, 1e-4)
 
         for (layout in KeyboardLayout.entries) {
             val rows = layout.getRows(false)

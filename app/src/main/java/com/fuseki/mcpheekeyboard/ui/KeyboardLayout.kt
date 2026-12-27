@@ -1247,28 +1247,51 @@ private val qwertyRows = listOf(
     ),
 )
 
+/**
+ * Combined punctuation + large-key vertical computer numpad (`7 8 9` / `4 5 6` / `1 2 3` / `0 .`).
+ * Every row sums to 10.0 units split cleanly across three aligned vertical zones:
+ * - Left (4.0): high-frequency punctuation & layer switchers (`@ # $ -`, `( ) : /`, `=\< " ' !`, `ABC , Space`)
+ * - Center-right (4.35): large-key 3x4 vertical computer numpad (1.45-wide digits, 2.90 double-wide `0`, `.`)
+ * - Far-right (1.65): stacked editing & punctuation rail (`⌫`, `Del`, `?`, `↵`)
+ */
 private val symbols1Rows = listOf(
     listOf(
-        KeyDef("1"), KeyDef("2"), KeyDef("3"), KeyDef("4"), KeyDef("5"),
-        KeyDef("6"), KeyDef("7"), KeyDef("8"), KeyDef("9"), KeyDef("0"),
+        KeyDef("@", width = 1.0f, longPressChars = "&~"),
+        KeyDef("#", width = 1.0f, longPressChars = "%^"),
+        KeyDef("$", width = 1.0f, longPressChars = "\u20ac\u00a3\u00a5\u00a2"),
+        KeyDef("-", width = 1.0f, longPressChars = "\u2014\u2013_+"),
+        KeyDef("7", width = 1.45f),
+        KeyDef("8", width = 1.45f),
+        KeyDef("9", width = 1.45f),
+        KeyDef("\u232b", KeyCode.DELETE, 1.65f, isSpecial = true),
     ),
     listOf(
-        KeyDef("@"), KeyDef("#"), KeyDef("$"), KeyDef("%"), KeyDef("&"),
-        KeyDef("-", longPressChars = "\u2014\u2013_"), KeyDef("+"), KeyDef("("), KeyDef(")"),
+        KeyDef("(", width = 1.0f, longPressChars = "[{<"),
+        KeyDef(")", width = 1.0f, longPressChars = "]}>"),
+        KeyDef(":", width = 1.0f, longPressChars = ";"),
+        KeyDef("/", width = 1.0f, longPressChars = "\\|*"),
+        KeyDef("4", width = 1.45f),
+        KeyDef("5", width = 1.45f),
+        KeyDef("6", width = 1.45f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.65f, isSpecial = true),
     ),
     listOf(
-        KeyDef("=\\<", KeyCode.SYMBOLS, 1.5f, isSpecial = true),
-        KeyDef("*"), KeyDef("\""), KeyDef("'"), KeyDef(":"),
-        KeyDef(";"), KeyDef("!"), KeyDef("?"),
-        KeyDef("\u232b", KeyCode.DELETE, 1.5f, isSpecial = true),
+        KeyDef("=\\<", KeyCode.SYMBOLS, 1.3f, isSpecial = true),
+        KeyDef("\"", width = 0.9f, longPressChars = "\u201c\u201d"),
+        KeyDef("'", width = 0.9f, longPressChars = "\u2018\u2019`"),
+        KeyDef("!", width = 0.9f, longPressChars = "&+=*%"),
+        KeyDef("1", width = 1.45f),
+        KeyDef("2", width = 1.45f),
+        KeyDef("3", width = 1.45f),
+        KeyDef("?", width = 1.65f, longPressChars = "!;+"),
     ),
     listOf(
-        KeyDef("ABC", KeyCode.LETTERS, 1.3f, isSpecial = true),
-        KeyDef(",", width = 0.9f),
-        KeyDef(" ", KeyCode.SPACE, 4.5f),
-        KeyDef(".", width = 0.9f),
-        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.1f, isSpecial = true),
-        KeyDef("\u21b5", KeyCode.ENTER, 1.3f, isSpecial = true),
+        KeyDef("ABC", KeyCode.LETTERS, 1.25f, isSpecial = true),
+        KeyDef(",", width = 0.85f, longPressChars = ";'"),
+        KeyDef(" ", KeyCode.SPACE, 1.9f),
+        KeyDef("0", width = 2.9f, longPressChars = "+"),
+        KeyDef(".", width = 1.45f, longPressChars = ":,?!"),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.65f, isSpecial = true),
     ),
 )
 
@@ -1283,8 +1306,8 @@ private val symbols2Rows = listOf(
     ),
     listOf(
         KeyDef("?123", KeyCode.SYMBOLS, 1.5f, isSpecial = true),
-        KeyDef("!"), KeyDef("@"), KeyDef("#"), KeyDef("$"),
-        KeyDef("%"), KeyDef("&"), KeyDef("?"),
+        KeyDef("+"), KeyDef("*"), KeyDef(";"), KeyDef("%"),
+        KeyDef("&"), KeyDef("\u20ac"), KeyDef("\u00a3"),
         KeyDef("\u232b", KeyCode.DELETE, 1.5f, isSpecial = true),
     ),
     listOf(
