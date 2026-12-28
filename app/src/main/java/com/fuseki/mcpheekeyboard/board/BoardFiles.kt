@@ -39,6 +39,13 @@ object BoardFiles {
         read(folder)
     }
 
+    /** Re-reads the opened boards folder from disk so files pushed via ADB appear immediately. */
+    @Synchronized
+    fun reload() {
+        val current = folder ?: return
+        read(current)
+    }
+
     /** Keeps [board], in the place of the one with the same id if there is one. */
     @Synchronized
     fun add(board: FreeBoard) {

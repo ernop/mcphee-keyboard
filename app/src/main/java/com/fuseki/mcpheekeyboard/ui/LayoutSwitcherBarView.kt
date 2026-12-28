@@ -36,6 +36,7 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
 
     private enum class CatalogFilter(val label: String) {
         ACTIVE("Active"),
+        CUSTOM("Custom"),
         COMPACT("Compact"),
         QWERTY("QWERTY"),
         MERGED("Merged"),
@@ -369,6 +370,7 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
 
         val designs = when (selectedFilter) {
             CatalogFilter.ACTIVE -> KeyboardChangerState.activeDesigns()
+            CatalogFilter.CUSTOM -> KeyboardChangerState.customDesigns()
             CatalogFilter.COMPACT -> KeyboardChangerState.designsByFamily(PrefsStore.LayoutFamily.COMPACT)
             CatalogFilter.QWERTY -> KeyboardChangerState.designsByFamily(PrefsStore.LayoutFamily.QWERTY)
             CatalogFilter.MERGED -> KeyboardChangerState.designsByFamily(PrefsStore.LayoutFamily.MERGED)

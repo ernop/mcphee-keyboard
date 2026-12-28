@@ -135,4 +135,24 @@ class BoardFilesTest {
         assertEquals(listOf(PrefsStore.LayoutFamily.FREE), QwertyDesign.entries.drop(21).map { it.family }.distinct())
         assertNotNull(KeyboardChangerState.labSectionsByFamily().single { it.first == PrefsStore.LayoutFamily.FREE })
     }
+
+    @Test
+    fun reloadPicksUpFilesAddedExternallyAndDockShowsCustomBoards() {
+        val text = BoardFile.write(ten)
+        folder.mkdirs()
+        File(folder, "${ten.id}.json").writeText(text)
+        assertTrue("not seen before reload", BoardFiles.designs.isEmpty())
+
+        BoardFiles.reload()
+        assertEquals(listOf(ten.id), BoardFiles.designs.map { it.id })
+        val custom = KeyboardChangerState.customDesigns()
+        assertEquals(listOf(ten.id), custom.map { it.id })
+
+        val snap = KeyboardChangerState.Snapshot(
+            design = QwertyDesign.QWERTY_NAV,
+            previousDesign = null,
+            pinnedDesigns = KeyboardChangerState.activeDesigns(),
+        )
+        assertTrue("Saved custom boards appear in the KB quick-switch dock", custom.single() in snap.dockDesigns)
+    }
 }

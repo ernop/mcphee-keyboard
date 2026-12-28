@@ -241,6 +241,7 @@ class SettingsActivity : AppCompatActivity() {
         updateBuildInfo()
         updateKeyboardStatus()
         updateSpellCheckerStatus()
+        com.fuseki.mcpheekeyboard.board.BoardFiles.reload()
         syncPreferencesFromStore()
         updateTelemetryStatus()
         updateWritingArchiveStatus()
@@ -752,15 +753,24 @@ class SettingsActivity : AppCompatActivity() {
             )
         }
 
+        val customDesigns = KeyboardChangerState.customDesigns()
+        if (customDesigns.isNotEmpty()) {
+            addSectionHeader("Custom Boards (${customDesigns.size})")
+            for (design in customDesigns) {
+                addLayoutCard(design)
+            }
+        }
+
         val activeDesigns = KeyboardChangerState.activeDesigns()
         addSectionHeader("Active Layouts (${activeDesigns.size})")
         for (design in activeDesigns) {
             addLayoutCard(design)
         }
 
-        val labDesigns = KeyboardChangerState.labDesigns()
+        val labSections = KeyboardChangerState.labSectionsByFamily().filterNot { it.first == PrefsStore.LayoutFamily.FREE }
+        val labCount = labSections.sumOf { it.second.size }
         val labToggle = Button(this).apply {
-            text = if (labCatalogExpanded) "Hide Lab Layouts (${labDesigns.size}) \u25b4" else "Show Lab Layouts (${labDesigns.size}) \u25be"
+            text = if (labCatalogExpanded) "Hide Lab Layouts ($labCount) \u25b4" else "Show Lab Layouts ($labCount) \u25be"
             setTextColor(primaryText)
             backgroundTintList = ContextCompat.getColorStateList(this@SettingsActivity, R.color.key_special_background)
             setOnClickListener {
@@ -777,7 +787,7 @@ class SettingsActivity : AppCompatActivity() {
         )
 
         if (labCatalogExpanded) {
-            for ((family, items) in KeyboardChangerState.labSectionsByFamily()) {
+            for ((family, items) in labSections) {
                 addSectionHeader("Lab \u00b7 ${family.label} (${items.size})")
                 for (design in items) {
                     addLayoutCard(design)

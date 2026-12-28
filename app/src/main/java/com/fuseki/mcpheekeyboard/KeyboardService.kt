@@ -3719,6 +3719,7 @@ class KeyboardService :
         lastSwipeState = null
         val opening = drawerMode != DrawerMode.KEYS || !layoutChangerOpen
         if (opening) {
+            com.fuseki.mcpheekeyboard.board.BoardFiles.reload()
             drawerMode = DrawerMode.KEYS
             layoutChangerOpen = true
             refreshLayoutStatsAsync()

@@ -18,6 +18,7 @@ object KeyboardChangerState {
         val slideTypingEnabled: Boolean = false,
         val layoutStats: Map<String, LayoutTelemetryStats> = emptyMap(),
         val pinnedDesigns: List<PrefsStore.QwertyDesign> = activeDesigns(),
+        val customDesigns: List<PrefsStore.QwertyDesign> = customDesigns(),
     ) {
         val swapTarget: PrefsStore.QwertyDesign?
             get() = swapTargetFor(design, previousDesign)
@@ -25,10 +26,10 @@ object KeyboardChangerState {
         val selectedStats: LayoutTelemetryStats?
             get() = layoutStats[design.id]
 
-        /** Everyday quick-switch dock pills: pinned favorites plus the active layout if unpinned. */
+        /** Everyday quick-switch dock pills: pinned favorites, saved custom boards, plus active if unpinned. */
         val dockDesigns: List<PrefsStore.QwertyDesign>
             get() {
-                val base = pinnedDesigns.ifEmpty { activeDesigns() }
+                val base = (pinnedDesigns.ifEmpty { activeDesigns() } + customDesigns).distinct()
                 return if (design in base) base else base + design
             }
     }
@@ -49,6 +50,9 @@ object KeyboardChangerState {
 
     fun activeDesigns(): List<PrefsStore.QwertyDesign> =
         PrefsStore.QwertyDesign.entries.filter { it.tier == PrefsStore.LayoutTier.ACTIVE }
+
+    fun customDesigns(): List<PrefsStore.QwertyDesign> =
+        designsByFamily(PrefsStore.LayoutFamily.FREE)
 
     fun labDesigns(): List<PrefsStore.QwertyDesign> =
         PrefsStore.QwertyDesign.entries.filter { it.tier == PrefsStore.LayoutTier.LAB }
