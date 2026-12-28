@@ -75,6 +75,7 @@ android {
         unitTests.all {
             it.minHeapSize = "512m"
             it.maxHeapSize = "1536m"
+            it.jvmArgs("-Xcheck:jni")
             it.testLogging {
                 showStandardStreams = true
             }

@@ -7842,6 +7842,7 @@ class KeyboardService :
                     caret = caret,
                     backwardCaret = backwardCaret,
                     includeCaps = includeCaps,
+                    withheld = isContentWithheld(),
                 )
                 val swap = if (imeCheck.backwardFix.found) null else resolveRetrospectiveSwapBackwardFix(text, backwardCaret)
                 if (genAtStart != inputGeneration || !fieldEdits.unchangedSince(editMark)) return@launch

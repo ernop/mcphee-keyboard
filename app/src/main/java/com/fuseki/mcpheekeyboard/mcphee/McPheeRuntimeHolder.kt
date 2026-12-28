@@ -173,7 +173,9 @@ object McPheeRuntimeHolder {
         initDurationOf = { it.initDurationMs },
         closeEngine = { it.close() },
         onErrorLog = { t ->
-            AndroidMcPheeLogger().error("McPheeRuntimeHolder init failure: ${t.javaClass.simpleName}", t)
+            val code = t.message?.substringBefore(':')?.takeIf { it.matches(Regex("[A-Z0-9_]{4,48}")) }
+                ?: "MCPHEE_INIT_FAILED"
+            AndroidMcPheeLogger().error("McPheeRuntimeHolder init failure: ${t.javaClass.simpleName} ($code)")
         },
     )
 

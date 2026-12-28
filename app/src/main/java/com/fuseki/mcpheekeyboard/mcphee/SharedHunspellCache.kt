@@ -1,83 +1,69 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withContext
 
 /**
- * Process-wide coalesced loader for the bundled `en_US` + `en_US_2026` Rust Hunspell handles
- * so `SwipeEngineHolder` and `McPheeEngine` share the exact same immutable `Arc<HunspellDict>`
- * instances in native memory without double parsing or duplicating tables on JVM heap.
+ * Process-wide coalesced loader for the canonical bundled `en_US_2026` Rust Hunspell handle so
+ * `SwipeEngineHolder`, `McPheeEngine`, and `VoiceDictationController` share one immutable
+ * `Arc<HunspellDict>` in native memory without parsing the inactive legacy `en_US` dictionary or
+ * duplicating tables on JVM heap.
+ *
+ * Uses a process-owned scope so cancelling one awaiting caller cannot cancel sibling startup work.
  */
 internal object SharedHunspellCache {
 
-    data class PairResult(
-        val primary: HunspellDictionary,
+    data class LoadedDict(
         val dict2026: HunspellDictionary,
     )
 
+    private val loaderScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Any()
-    private var inFlight: CompletableDeferred<PairResult>? = null
+    private var inFlight: Deferred<LoadedDict>? = null
 
-    /** The parsed pair once a load has finished, for callers that cannot wait for one. */
+    /** The parsed dictionary once a load has finished, for callers that cannot wait for one. */
     @Volatile
-    var loaded: PairResult? = null
+    var loaded: LoadedDict? = null
         private set
 
-    suspend fun loadShared(assetLoader: AndroidMcPheeAssetLoader): PairResult {
-        val existing: CompletableDeferred<PairResult>?
-        val mine: CompletableDeferred<PairResult>?
-        synchronized(lock) {
-            val cur = inFlight
-            if (cur != null && !cur.isCancelled) {
-                existing = cur
-                mine = null
+    suspend fun loadShared(assetLoader: AndroidMcPheeAssetLoader): LoadedDict {
+        loaded?.let { return it }
+        val deferred = synchronized(lock) {
+            loaded?.let { return it }
+            val existing = inFlight
+            if (existing != null && !existing.isCancelled) {
+                existing
             } else {
-                val created = CompletableDeferred<PairResult>()
-                inFlight = created
-                existing = null
-                mine = created
-            }
-        }
-        if (existing != null) {
-            return existing.await()
-        }
-        val created = mine!!
-        return try {
-            val parsed = parsePair(assetLoader)
-            loaded = parsed
-            created.complete(parsed)
-            parsed
-        } catch (t: Throwable) {
-            synchronized(lock) {
-                if (inFlight === created) {
-                    inFlight = null
+                lateinit var created: Deferred<LoadedDict>
+                created = loaderScope.async {
+                    try {
+                        val parsed = parseCanonical(assetLoader)
+                        loaded = parsed
+                        parsed
+                    } catch (t: Throwable) {
+                        synchronized(lock) {
+                            if (inFlight === created) {
+                                inFlight = null
+                            }
+                        }
+                        throw t
+                    }
                 }
+                inFlight = created
+                created
             }
-            created.completeExceptionally(t)
-            throw t
         }
+        return deferred.await()
     }
 
-    suspend fun parsePair(assetLoader: McPheeAssetLoader): PairResult = withContext(Dispatchers.Default) {
-        coroutineScope {
-            val primaryDef = async {
-                HunspellDictionary.parseBytes(
-                    id = "en_US",
-                    affBytes = assetLoader.readBytes("vendor/typo/en_US.aff"),
-                    dicBytes = assetLoader.readBytes("vendor/typo/en_US.dic"),
-                )
-            }
-            val dict2026Def = async {
-                HunspellDictionary.parseBytes(
-                    id = "en_US_2026",
-                    affBytes = assetLoader.readBytes("vendor/typo/en_US_2026.aff"),
-                    dicBytes = assetLoader.readBytes("vendor/typo/en_US_2026.dic"),
-                )
-            }
-            PairResult(primaryDef.await(), dict2026Def.await())
-        }
-    }
+    fun parseCanonical(assetLoader: McPheeAssetLoader): LoadedDict = LoadedDict(
+        dict2026 = HunspellDictionary.parseBytes(
+            id = "en_US_2026",
+            affBytes = assetLoader.readBytes("vendor/typo/en_US_2026.aff"),
+            dicBytes = assetLoader.readBytes("vendor/typo/en_US_2026.dic"),
+        ),
+    )
 }

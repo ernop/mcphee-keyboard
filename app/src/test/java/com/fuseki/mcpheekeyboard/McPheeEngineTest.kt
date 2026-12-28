@@ -1,9 +1,15 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
+import com.fuseki.mcpheekeyboard.knowledge.PersonalStyleBundle
+import com.fuseki.mcpheekeyboard.knowledge.PreferredFormRule
+import com.fuseki.mcpheekeyboard.mcphee.HunspellDictionary
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAssetLoader
 import com.fuseki.mcpheekeyboard.mcphee.McPheeEngine
 import com.fuseki.mcpheekeyboard.mcphee.McPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.McPheeStorage
+import com.fuseki.mcpheekeyboard.mcphee.McPheeThesaurus
+import com.fuseki.mcpheekeyboard.mcphee.McpheeNativeBridge
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -54,9 +60,10 @@ class McPheeEngineTest {
     fun initializesCanonicalMcpheeAndReportsTimings() = runBlocking {
         val info = engine.initialize()
         assertEquals(McPheeEngine.ENGINE_VERSION, info.version)
-        assertTrue("Expected spell checker", info.checkers.contains("spell"))
-        assertTrue("Expected spell2026 checker", info.checkers.contains("spell2026"))
+        assertTrue("Expected canonical spell2026 checker", info.checkers.contains("spell2026"))
+        assertFalse("Inactive legacy en_US spell checker must not be loaded on Android", info.checkers.contains("spell"))
         assertTrue("Expected harper grammar checker", info.checkers.contains("harper"))
+        assertEquals("Expected 64-char SHA-256 specDigest", 64, info.specDigest.length)
         println("McPhee Native Kotlin init=${engine.initDurationMs}ms version=${info.version}")
     }
 
@@ -543,6 +550,114 @@ class McPheeEngineTest {
             "Double-determiner 'Its already a problem.' should flag It's",
             predDet.issues.any { it.bestFix?.to == "It's" },
         )
+    }
+
+    @Test
+    fun hardeningRegressionsCoverUnicodeSurrogatesCapsExclusionsBatchClassifyAndJniSafety() = runBlocking {
+        engine.initialize()
+
+        // 1. Non-ASCII / multibyte UTF-8 stemmer inputs never crash.
+        assertNull(engine.wordOrigin("ab1\u1000s"))
+        val nonAsciiReport = engine.originReport("The café and ab1\u1000s arrived.")
+        assertTrue("Expected café counted in totalWords", nonAsciiReport.totalWords >= 3)
+
+        // 2. Lone UTF-16 surrogates are preserved verbatim by planLocalFix and convertCaps.
+        val fixPlan = engine.planLocalFix("\uD800 could of gone home.", profile = "standard")
+        assertEquals("\uD800 could have gone home.", fixPlan.text)
+        val capsConv = engine.convertCaps("hello. world \uD800. again.", styleId = "traditional", profile = "standard")
+        assertEquals("Hello. World \uD800. Again.", capsConv.text)
+        assertEquals(3, capsConv.changeCount)
+
+        // 3. Core URL/email exclusions protect convertCaps and originReport.
+        val urlCaps = engine.convertCaps("https://example.com/foo is live. bar.", styleId = "traditional", profile = "standard")
+        assertEquals("https://example.com/foo is live. Bar.", urlCaps.text)
+        val urlOrigin = engine.originReport("https://example.com/commence house.")
+        assertEquals("URL words must be excluded from originReport", 1, urlOrigin.totalWords)
+
+        // 4. Short 4-letter plurals ('owls'/'jugs'/'yaks') match Rust plural_key for repeat exemption.
+        val repeatText = "The owls perched while owls watched silently."
+        val beforeExempt = engine.analyze(repeatText, profile = "standard")
+        assertTrue("Expected owls echo before exemption", beforeExempt.issues.any { it.kind == "echo" || it.kind == "obscure" })
+        engine.markRepeatExempt("owls")
+        val afterExempt = engine.analyze(repeatText, profile = "standard")
+        assertFalse(
+            "Expected markRepeatExempt('owls') to exempt owls cleanly",
+            afterExempt.issues.any { (it.kind == "echo" || it.kind == "obscure") && it.value.equals("owls", ignoreCase = true) },
+        )
+
+        // 5. McPheeThesaurus title-case helper and unbounded prevWord extraction.
+        assertEquals("Home", McPheeThesaurus.matchWordCase("House", "home"))
+        assertEquals("HOME", McPheeThesaurus.matchWordCase("HOUSE", "home"))
+        val longPrev = "supercalifragilisticexpialidociousmorethanthirtytwo"
+        val span = McPheeThesaurus.extractTargetWordSpan("$longPrev house.", longPrev.length + 2, longPrev.length + 2)
+        assertNotNull(span)
+        assertEquals(longPrev, span!!.prevWord)
+
+        // 6. Atomic configure: invalid style cycle throws and preserves prior custom words.
+        engine.addCustomWord("zyxatomicword")
+        val cyclicBundle = PersonalStyleBundle(
+            schemaVersion = 1,
+            preferredForms = listOf(
+                PreferredFormRule(id = "p1", from = "gray", to = "grey", profiles = listOf("standard")),
+                PreferredFormRule(id = "p2", from = "grey", to = "gray", profiles = listOf("standard")),
+            ),
+        )
+        var configureFailed = false
+        try {
+            engine.setPersonalFormIndex(PersonalFormIndex.fromBundle(cyclicBundle))
+        } catch (_: IllegalStateException) {
+            configureFailed = true
+        }
+        assertTrue("Expected invalid cyclic personalStyle configure to throw", configureFailed)
+        val afterFailedCfg = engine.analyze("zyxatomicword is still known.", profile = "standard")
+        assertFalse(
+            "Atomic failed configure must preserve prior custom words",
+            afterFailedCfg.issues.any { it.value == "zyxatomicword" },
+        )
+
+        // 7. Deterministic Hunspell export order and classifyBatch parity with single-word calls.
+        val dict = TestLexiconAssets.dict2026Hunspell
+        val expA = ArrayList<Pair<String, String>>()
+        val expB = ArrayList<Pair<String, String>>()
+        dict.forEachCapitalizedWord { k, v -> expA.add(k to v) }
+        dict.forEachCapitalizedWord { k, v -> expB.add(k to v) }
+        assertEquals("Capitalized export must be deterministic", expA, expB)
+        val probeWords = listOf("apple", "london", "github", "nonexistentxyzword", "the")
+        val batch = dict.classifyBatch(probeWords)
+        for (i in probeWords.indices) {
+            val w = probeWords[i]
+            val f = batch.flags[i].toInt()
+            assertEquals("suggestable mismatch for $w", dict.isSuggestable(w), (f and HunspellDictionary.FLAG_SUGGESTABLE) != 0)
+            assertEquals("hasCap mismatch for $w", dict.hasCapitalizedForm(w), (f and HunspellDictionary.FLAG_HAS_CAP) != 0)
+            assertEquals("noSuggest mismatch for $w", dict.isNoSuggestLower(w), (f and HunspellDictionary.FLAG_NO_SUGGEST) != 0)
+            assertEquals("hasLower mismatch for $w", dict.hasLowercaseWord(w), (f and HunspellDictionary.FLAG_HAS_LOWER) != 0)
+            assertEquals("capDisplay mismatch for $w", dict.capitalizedDisplay(w), batch.capitalizedDisplays[i])
+        }
+
+        // 8. Monotonic non-recycled JNI handles and fail-loud invalid handles.
+        val h1 = McpheeNativeBridge.createEngine()
+        McpheeNativeBridge.destroyEngine(h1)
+        val h2 = McpheeNativeBridge.createEngine()
+        try {
+            assertTrue("Handles must never recycle ($h2 > $h1)", h2 > h1)
+            var threwInvalid = false
+            try {
+                McpheeNativeBridge.dispatch(h1, "stats")
+            } catch (e: IllegalStateException) {
+                threwInvalid = e.message.orEmpty().contains("MCPHEE_JNI_INVALID_HANDLE")
+            }
+            assertTrue("Destroyed handle must fail loudly with MCPHEE_JNI_INVALID_HANDLE", threwInvalid)
+        } finally {
+            McpheeNativeBridge.destroyEngine(h2)
+        }
+
+        // 9. Withheld fields bypass in-memory analysis caches completely.
+        val (analyzeBefore, imeBefore) = engine.cacheSizesForTest()
+        val withheldRes = engine.analyze("teh private draft secret", profile = "standard", withheld = true)
+        assertTrue(withheldRes.issues.any { it.value == "teh" })
+        val withheldIme = engine.analyzeForIme("teh private draft secret", profile = "standard", withheld = true)
+        assertTrue(withheldIme.backwardFix.found)
+        assertEquals(analyzeBefore to imeBefore, engine.cacheSizesForTest())
     }
 
     private fun createEngine(store: McPheeStorage): McPheeEngine {

@@ -13,7 +13,7 @@ import java.io.File
  *
  * - On Android (ART/Dalvik): loads `libmcphee_jni.so` from `jniLibs/arm64-v8a/` via `System.loadLibrary`.
  * - On host JVM tests: loads `mcphee-jni/target/release/libmcphee_jni.so` via `System.load`.
- * Fails loudly if the native library is missing so mismatched or absent binaries are never hidden.
+ * Fails loudly if the native library is missing or if a native call fails.
  */
 object McpheeNativeBridge {
 
@@ -154,42 +154,45 @@ object McpheeNativeBridge {
 
     fun hunspellIsSuggestable(handle: Long, lower: String): Boolean {
         ensureLoaded()
-        return nativeHunspellIsSuggestable(handle, lower)
+        return nativeHunspellIsSuggestable(handle, sanitizeUnpairedSurrogatesPreservingOffsets(lower))
     }
 
     fun hunspellHasLowercase(handle: Long, lower: String): Boolean {
         ensureLoaded()
-        return nativeHunspellHasLowercase(handle, lower)
+        return nativeHunspellHasLowercase(handle, sanitizeUnpairedSurrogatesPreservingOffsets(lower))
     }
 
     fun hunspellHasCapitalized(handle: Long, lower: String): Boolean {
         ensureLoaded()
-        return nativeHunspellHasCapitalized(handle, lower)
+        return nativeHunspellHasCapitalized(handle, sanitizeUnpairedSurrogatesPreservingOffsets(lower))
     }
 
     fun hunspellCapitalizedDisplay(handle: Long, lower: String): String? {
         ensureLoaded()
-        return nativeHunspellCapitalizedDisplay(handle, lower)
+        return nativeHunspellCapitalizedDisplay(handle, sanitizeUnpairedSurrogatesPreservingOffsets(lower))
     }
 
     fun hunspellIsNoSuggestLower(handle: Long, lower: String): Boolean {
         ensureLoaded()
-        return nativeHunspellIsNoSuggestLower(handle, lower)
+        return nativeHunspellIsNoSuggestLower(handle, sanitizeUnpairedSurrogatesPreservingOffsets(lower))
+    }
+
+    fun hunspellClassifyBatch(handle: Long, wordsJoined: String): String {
+        ensureLoaded()
+        return nativeHunspellClassifyBatch(handle, sanitizeUnpairedSurrogatesPreservingOffsets(wordsJoined))
+            ?: throw IllegalStateException("MCPHEE_JNI_CLASSIFY_BATCH_NULL")
     }
 
     fun hunspellExportSuggestable(handle: Long, minLen: Int, maxLen: Int): String {
         ensureLoaded()
-        return nativeHunspellExportSuggestable(handle, minLen, maxLen).orEmpty()
+        return nativeHunspellExportSuggestable(handle, minLen, maxLen)
+            ?: throw IllegalStateException("MCPHEE_JNI_EXPORT_SUGGESTABLE_NULL")
     }
 
     fun hunspellExportCapitalized(handle: Long): String {
         ensureLoaded()
-        return nativeHunspellExportCapitalized(handle).orEmpty()
-    }
-
-    fun hunspellCollectOsaMax2(handle: Long, lower: String): String {
-        ensureLoaded()
-        return nativeHunspellCollectOsaMax2(handle, lower).orEmpty()
+        return nativeHunspellExportCapitalized(handle)
+            ?: throw IllegalStateException("MCPHEE_JNI_EXPORT_CAPITALIZED_NULL")
     }
 
     fun harperLint(text: String, profile: String): String? {
@@ -250,13 +253,13 @@ object McpheeNativeBridge {
     private external fun nativeHunspellIsNoSuggestLower(handle: Long, lower: String): Boolean
 
     @JvmStatic
+    private external fun nativeHunspellClassifyBatch(handle: Long, wordsJoined: String): String?
+
+    @JvmStatic
     private external fun nativeHunspellExportSuggestable(handle: Long, minLen: Int, maxLen: Int): String?
 
     @JvmStatic
     private external fun nativeHunspellExportCapitalized(handle: Long): String?
-
-    @JvmStatic
-    private external fun nativeHunspellCollectOsaMax2(handle: Long, lower: String): String?
 
     @JvmStatic
     private external fun nativeHarperLint(text: String, profile: String): String?

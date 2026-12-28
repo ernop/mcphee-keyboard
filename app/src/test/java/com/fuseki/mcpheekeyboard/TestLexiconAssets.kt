@@ -60,13 +60,19 @@ internal object TestLexiconAssets {
     }
 
     val primaryHunspell: HunspellDictionary by lazy {
-        val (aff, dic) = McPheeAssetLoader.readHunspellPair(loader, "vendor/typo/en_US.aff", "vendor/typo/en_US.dic")
-        HunspellDictionary.parse(aff, dic)
+        HunspellDictionary.parseBytes(
+            id = "en_US",
+            affBytes = loader.readBytes("vendor/typo/en_US.aff"),
+            dicBytes = loader.readBytes("vendor/typo/en_US.dic"),
+        )
     }
 
     val dict2026Hunspell: HunspellDictionary by lazy {
-        val (aff, dic) = McPheeAssetLoader.readHunspellPair(loader, "vendor/typo/en_US_2026.aff", "vendor/typo/en_US_2026.dic")
-        HunspellDictionary.parse(aff, dic)
+        HunspellDictionary.parseBytes(
+            id = "en_US_2026",
+            affBytes = loader.readBytes("vendor/typo/en_US_2026.aff"),
+            dicBytes = loader.readBytes("vendor/typo/en_US_2026.dic"),
+        )
     }
 
     val lexiconFilter: LexiconFilter by lazy {

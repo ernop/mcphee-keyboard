@@ -128,8 +128,8 @@ object PersonalKnowledgeNormalizer {
 
     fun pluralKey(word: String): String {
         val lower = spellingKey(word)
-        val base = if (lower.endsWith("'s")) lower.dropLast(2) else lower
-        return if (base.length > 4 && base.endsWith("s") && !base.endsWith("ss")) {
+        val base = if (lower.endsWith("'s") && lower.length > 2) lower.dropLast(2) else lower
+        return if (base.codePointCount(0, base.length) > 4 && base.endsWith("s") && !base.endsWith("ss")) {
             base.dropLast(1)
         } else {
             base

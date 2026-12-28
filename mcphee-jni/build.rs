@@ -141,37 +141,42 @@ fn hash_file(hasher: &mut Sha256, label: &str, path: &Path) {
     hasher.update(b"\n");
 }
 
+fn collect_rs_files(dir: &Path, label_prefix: &str, out: &mut Vec<(String, PathBuf)>) {
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut dir_entries: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("failed to list {}: {e}", dir.display()))
+        .filter_map(|res| res.ok().map(|e| e.path()))
+        .collect();
+    dir_entries.sort();
+    for path in dir_entries {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if path.is_dir() {
+            collect_rs_files(&path, &format!("{label_prefix}/{name}"), out);
+        } else if name.ends_with(".rs") {
+            out.push((format!("{label_prefix}/{name}"), path));
+        }
+    }
+}
+
 fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let mcphee_dir = manifest_dir.join("../../mcphee");
     let core_src_dir = mcphee_dir.join("core/src");
-    println!("cargo:rerun-if-changed={}", core_src_dir.display());
+    let jni_src_dir = manifest_dir.join("src");
 
     let mut entries: Vec<(String, PathBuf)> = vec![
         ("mcphee-jni/Cargo.toml".into(), manifest_dir.join("Cargo.toml")),
+        ("mcphee-jni/Cargo.lock".into(), manifest_dir.join("Cargo.lock")),
         ("mcphee-jni/build.rs".into(), manifest_dir.join("build.rs")),
-        ("mcphee-jni/src/lib.rs".into(), manifest_dir.join("src/lib.rs")),
         ("mcphee/core/Cargo.toml".into(), mcphee_dir.join("core/Cargo.toml")),
         ("mcphee/spec/rules.json".into(), mcphee_dir.join("spec/rules.json")),
         ("mcphee/spec/vocabulary.json".into(), mcphee_dir.join("spec/vocabulary.json")),
     ];
 
-    let mut core_rs: Vec<String> = fs::read_dir(&core_src_dir)
-        .unwrap_or_else(|e| panic!("failed to list {}: {e}", core_src_dir.display()))
-        .filter_map(|res| {
-            let entry = res.ok()?;
-            let name = entry.file_name().into_string().ok()?;
-            if name.ends_with(".rs") {
-                Some(name)
-            } else {
-                None
-            }
-        })
-        .collect();
-    core_rs.sort();
-    for name in core_rs {
-        entries.push((format!("mcphee/core/src/{name}"), core_src_dir.join(&name)));
-    }
+    collect_rs_files(&jni_src_dir, "mcphee-jni/src", &mut entries);
+    collect_rs_files(&core_src_dir, "mcphee/core/src", &mut entries);
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut hasher = Sha256::new();

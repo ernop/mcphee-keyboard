@@ -301,10 +301,16 @@ object SwipeEngineHolder {
                         LexiconConstants.parseCommonNames(loader.readText("vendor/names/common-names-en.txt"))
                     }
                     val hunspell = hunspellDef.await()
+                    val parsedListed = ListedWords(wordsDef.await(), bigramsDef.await())
+                    val parsedNames = namesDef.await()
+                    val filter = LexiconFilter.fromHunspell(hunspell.dict2026)
+                    // Batch-classify all lexicon candidates in one JNI round-trip before building
+                    // SwipeDecoder and TapWordSuggester concurrently (replaces ~154k per-word JNI calls).
+                    filter.prepareForLexicon(parsedListed, parsedNames)
                     LoadedLexiconAssets(
-                        listedWords = ListedWords(wordsDef.await(), bigramsDef.await()),
-                        lexiconFilter = LexiconFilter.fromHunspell(hunspell.dict2026),
-                        commonNames = namesDef.await(),
+                        listedWords = parsedListed,
+                        lexiconFilter = filter,
+                        commonNames = parsedNames,
                     )
                 }
                 fun ownAsset(name: String): String = appContext.assets.open(name).bufferedReader().use { it.readText() }

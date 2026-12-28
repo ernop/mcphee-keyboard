@@ -4,7 +4,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Locale
-import kotlin.math.hypot
 
 /**
  * Canonical cross-platform McPhee rules specification deserialized verbatim from
@@ -210,33 +209,6 @@ class McPheeSpec private constructor(val raw: McPheeSpecJson, val vocabulary: Mc
     }
     val coreExclusionRegex: Regex = Regex(raw.nonProseExclusions.core.joinToString("|") { "(?:${jsPattern(it)})" })
     val viterbi: ViterbiScoringSpec = raw.viterbiScoring
-
-    private val qwertyRowByChar = DoubleArray(26) { -1.0 }
-    private val qwertyColByChar = DoubleArray(26) { -1.0 }
-
-    init {
-        for ((rIdx, row) in viterbi.qwertyRows.withIndex()) {
-            for (cIdx in row.keys.indices) {
-                val ch = row.keys[cIdx]
-                if (ch in 'a'..'z') {
-                    qwertyRowByChar[ch - 'a'] = rIdx.toDouble()
-                    qwertyColByChar[ch - 'a'] = cIdx.toDouble() + row.offset
-                }
-            }
-        }
-    }
-
-    /** Canonical staggered QWERTY Euclidean distance matching Web `03b-viterbi.js`. */
-    fun qwertyDist(a: Char, b: Char): Double {
-        if (a == b) return 0.0
-        if (a !in 'a'..'z' || b !in 'a'..'z') return 3.0
-        val ia = a - 'a'
-        val ib = b - 'a'
-        val ra = qwertyRowByChar[ia]
-        val rb = qwertyRowByChar[ib]
-        if (ra < 0.0 || rb < 0.0) return 3.0
-        return hypot(ra - rb, qwertyColByChar[ia] - qwertyColByChar[ib])
-    }
 
     companion object {
         /**

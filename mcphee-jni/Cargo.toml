@@ -8,7 +8,7 @@ name = "mcphee_jni"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-mcphee-core = { path = "../../mcphee/core", features = ["harper"] }
+mcphee-core = { path = "../../mcphee/core", features = ["harper", "android-api"] }
 jni = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -18,3 +18,4 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+panic = "unwind"

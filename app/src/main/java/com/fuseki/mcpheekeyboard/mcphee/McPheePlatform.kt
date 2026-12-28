@@ -17,23 +17,6 @@ interface McPheeAssetLoader {
     fun readBytes(relativePath: String): ByteArray = readText(relativePath).toByteArray(Charsets.UTF_8)
 
     companion object {
-        /**
-         * Reads a Hunspell `.aff`/`.dic` pair honoring the declarative `SET <encoding>` directive
-         * in the `.aff` header rather than sniffing filenames.
-         */
-        fun readHunspellPair(
-            loader: McPheeAssetLoader,
-            affPath: String,
-            dicPath: String,
-        ): Pair<String, String> {
-            val affBytes = loader.readBytes(affPath)
-            val charset = HunspellDictionary.detectCharsetFromAff(affBytes)
-            val affText = String(affBytes, charset)
-            val dicBytes = loader.readBytes(dicPath)
-            val dicText = String(dicBytes, charset)
-            return affText to dicText
-        }
-
         fun readStream(input: InputStream, relativePath: String = ""): String =
             input.bufferedReader(Charsets.UTF_8).use { it.readText() }
     }

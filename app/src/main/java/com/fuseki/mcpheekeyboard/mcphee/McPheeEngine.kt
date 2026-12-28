@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
@@ -56,9 +57,29 @@ class McPheeEngine(
     )
 
     @Serializable
+    private data class CapsChangeDto(
+        val start: Int,
+        val end: Int,
+        val to: String,
+    )
+
+    @Serializable
     private data class ConvertCapsResponse(
-        val text: String,
-        val changes: List<JsonElement> = emptyList(),
+        val text: String = "",
+        val changes: List<CapsChangeDto> = emptyList(),
+    )
+
+    @Serializable
+    private data class NativeStatsDto(
+        val version: String,
+        val baseDictionaryPolicy: String = "",
+        val specDigest: String = "",
+        val harperVersion: String? = null,
+    )
+
+    @Serializable
+    private data class CheckerCatalogDto(
+        val id: String,
     )
 
     private val json = Json {
@@ -130,38 +151,23 @@ class McPheeEngine(
             }
             var createdHandle = 0L
             var ownedHandles: List<Long> = emptyList()
-            var has2026 = false
+            lateinit var nativeStats: NativeStatsDto
+            lateinit var checkerIds: List<String>
             val elapsed = measureTimeMillis {
                 coroutineScope {
                     val specDef = async { McPheeSpec.load(assetLoader) }
-                    val dictsDef = async {
+                    val packagedDigestDef = async {
+                        computeSpecDigest(
+                            assetLoader.readBytes(McPheeSpec.ASSET_PATH),
+                            assetLoader.readBytes(McPheeSpec.VOCABULARY_PATH),
+                        )
+                    }
+                    val dict2026Def = async {
                         if (assetLoader is AndroidMcPheeAssetLoader) {
-                            val pair = SharedHunspellCache.loadShared(assetLoader)
-                            Triple(pair.primary, pair.dict2026, emptyList<Long>())
+                            SharedHunspellCache.loadShared(assetLoader).dict2026 to emptyList<Long>()
                         } else {
-                            val pDef = async {
-                                HunspellDictionary.parseBytes(
-                                    id = "en_US",
-                                    affBytes = assetLoader.readBytes("vendor/typo/en_US.aff"),
-                                    dicBytes = assetLoader.readBytes("vendor/typo/en_US.dic"),
-                                )
-                            }
-                            val d26Def = async {
-                                runCatching {
-                                    HunspellDictionary.parseBytes(
-                                        id = "en_US_2026",
-                                        affBytes = assetLoader.readBytes("vendor/typo/en_US_2026.aff"),
-                                        dicBytes = assetLoader.readBytes("vendor/typo/en_US_2026.dic"),
-                                    )
-                                }.getOrNull()
-                            }
-                            val p = pDef.await()
-                            val d26 = d26Def.await()
-                            val owned = buildList {
-                                add(p.nativeHandle)
-                                if (d26 != null) add(d26.nativeHandle)
-                            }
-                            Triple(p, d26, owned)
+                            val d26 = SharedHunspellCache.parseCanonical(assetLoader).dict2026
+                            d26 to listOf(d26.nativeHandle)
                         }
                     }
                     val freqDef = async { assetLoader.readBytes("vendor/wordfreq/en-30k.txt") }
@@ -171,7 +177,8 @@ class McPheeEngine(
                     val harperDef = async { HarperGrammarBridge.ensureLoaded() }
 
                     specDef.await()
-                    val (primary, dict2026, owned) = dictsDef.await()
+                    val packagedSpecDigest = packagedDigestDef.await()
+                    val (dict2026, owned) = dict2026Def.await()
                     val freqBytes = freqDef.await()
                     val bigramBytes = bigramDef.await()
                     val originsBytes = originsDef.await()
@@ -180,15 +187,21 @@ class McPheeEngine(
 
                     val handle = McpheeNativeBridge.createEngine()
                     try {
-                        McpheeNativeBridge.attachHunspell(handle, is2026 = false, dictHandle = primary.nativeHandle)
-                        if (dict2026 != null) {
-                            McpheeNativeBridge.attachHunspell(handle, is2026 = true, dictHandle = dict2026.nativeHandle)
-                            has2026 = true
-                        }
+                        McpheeNativeBridge.attachHunspell(handle, is2026 = true, dictHandle = dict2026.nativeHandle)
                         McpheeNativeBridge.loadAsset(handle, "freq", freqBytes)
                         McpheeNativeBridge.loadAsset(handle, "bigrams", bigramBytes)
                         McpheeNativeBridge.loadAsset(handle, "origins", originsBytes)
                         McpheeNativeBridge.loadAsset(handle, "names", namesBytes)
+
+                        val statsEl = McpheeNativeBridge.dispatch(handle, "stats")
+                            ?: throw IllegalStateException("MCPHEE_STATS_NULL")
+                        nativeStats = json.decodeFromJsonElement(statsEl)
+                        check(nativeStats.specDigest == packagedSpecDigest) {
+                            "MCPHEE_SPEC_DIGEST_MISMATCH: native=${nativeStats.specDigest} packaged=$packagedSpecDigest"
+                        }
+                        val checkersEl = McpheeNativeBridge.dispatch(handle, "availableCheckers")
+                            ?: throw IllegalStateException("MCPHEE_CHECKERS_NULL")
+                        checkerIds = json.decodeFromJsonElement<List<CheckerCatalogDto>>(checkersEl).map { it.id }
                     } catch (t: Throwable) {
                         McpheeNativeBridge.destroyEngine(handle)
                         owned.forEach(McpheeNativeBridge::destroyHunspell)
@@ -208,28 +221,15 @@ class McPheeEngine(
                 nativeHandle = createdHandle
                 ownedHunspellHandles = ownedHandles
                 loadPersistedListsLocked()
-                syncStateToRustLocked(defaultProfile)
+                syncFullStateToRustLocked(defaultProfile)
                 initDurationMs = elapsed
-                val checkerIds = buildList {
-                    if (has2026) add("spell2026")
-                    add("spell")
-                    add("harper")
-                    add("unknown")
-                    add("culture")
-                    add("echo")
-                    add("obscureRepeat")
-                    add("sentenceCapitalization")
-                    add("terminalPunctuation")
-                    add("caps")
-                    add("doublespace")
-                    add("origin")
-                }
                 val created = McPheeInitInfo(
-                    version = ENGINE_VERSION,
+                    version = "${nativeStats.version}-rust",
                     checkers = checkerIds,
                     customWords = customWords.size,
                     ignoredWords = ignoredWords.size,
                     notRareWords = notRareWords.size,
+                    specDigest = nativeStats.specDigest,
                 )
                 initInfo = created
                 created
@@ -245,14 +245,17 @@ class McPheeEngine(
         caret: Int? = null,
         includeFixes: Boolean = true,
         includeCaps: Boolean = true,
+        withheld: Boolean = false,
     ): McPheeAnalysis {
         val handle = requireHandle()
         val gen = dictGeneration
-        val key = AnalyzeCacheKey(text, profile, caret, includeFixes, includeCaps, gen)
-        synchronized(stateLock) {
-            analyzeCache[key]?.let {
-                lastAnalyzeDurationMs = 0L
-                return it
+        val key = if (withheld) null else AnalyzeCacheKey(text, profile, caret, includeFixes, includeCaps, gen)
+        if (key != null) {
+            synchronized(stateLock) {
+                analyzeCache[key]?.let {
+                    lastAnalyzeDurationMs = 0L
+                    return it
+                }
             }
         }
         return withContext(Dispatchers.Default) {
@@ -276,9 +279,11 @@ class McPheeEngine(
                 logger.error("HARPER_LINT_FAILED profile=$profile len=${text.length} at=$place")
             }
             lastAnalyzeDurationMs = elapsed
-            synchronized(stateLock) {
-                if (dictGeneration == gen) {
-                    analyzeCache[key] = result
+            if (key != null) {
+                synchronized(stateLock) {
+                    if (dictGeneration == gen) {
+                        analyzeCache[key] = result
+                    }
                 }
             }
             result
@@ -291,14 +296,17 @@ class McPheeEngine(
         caret: Int? = null,
         backwardCaret: Int = text.length,
         includeCaps: Boolean = false,
+        withheld: Boolean = false,
     ): McPheeImeCheck {
         val handle = requireHandle()
         val gen = dictGeneration
-        val key = ImeCacheKey(text, profile, caret, backwardCaret, includeCaps, gen)
-        synchronized(stateLock) {
-            imeCache[key]?.let {
-                lastAnalyzeDurationMs = 0L
-                return it
+        val key = if (withheld) null else ImeCacheKey(text, profile, caret, backwardCaret, includeCaps, gen)
+        if (key != null) {
+            synchronized(stateLock) {
+                imeCache[key]?.let {
+                    lastAnalyzeDurationMs = 0L
+                    return it
+                }
             }
         }
         return withContext(Dispatchers.Default) {
@@ -322,11 +330,13 @@ class McPheeEngine(
                 logger.error("HARPER_LINT_FAILED profile=$profile len=${text.length} at=$place")
             }
             lastAnalyzeDurationMs = elapsed
-            synchronized(stateLock) {
-                if (dictGeneration == gen) {
-                    imeCache[key] = result
-                    val aKey = AnalyzeCacheKey(text, profile, caret, includeFixes = true, includeCaps = includeCaps, dictGen = gen)
-                    analyzeCache[aKey] = result.analysis
+            if (key != null) {
+                synchronized(stateLock) {
+                    if (dictGeneration == gen) {
+                        imeCache[key] = result
+                        val aKey = AnalyzeCacheKey(text, profile, caret, includeFixes = true, includeCaps = includeCaps, dictGen = gen)
+                        analyzeCache[aKey] = result.analysis
+                    }
                 }
             }
             result
@@ -366,15 +376,24 @@ class McPheeEngine(
         val raw = McpheeNativeBridge.dispatch(handle, "planLocalFixAndroid", args)
             ?: throw IllegalStateException("MCPHEE_LOCAL_FIX_NULL")
         coroutineContext.ensureActive()
-        json.decodeFromJsonElement(raw)
+        val plan = json.decodeFromJsonElement<McPheeLocalFixPlan>(raw)
+        plan.grammarFailure?.let { place ->
+            logger.error("HARPER_LINT_FAILED profile=$profile len=${text.length} at=$place")
+        }
+        val patchedText = applyUtf16EditsPreservingOriginal(
+            original = text,
+            spans = plan.edits.map { Triple(it.start, it.end, it.to) },
+        )
+        plan.copy(text = patchedText)
     }
 
     suspend fun addCustomWord(word: String): List<String> = synchronized(stateLock) {
         val key = spellingKey(word)
-        if (key.isNotEmpty()) {
+        if (key.isNotEmpty() && key !in customWords) {
+            val next = HashSet(customWords).apply { add(key) }
+            configureRustPatchLocked(buildJsonObject { put("customWords", JsonArray(next.map(::JsonPrimitive))) })
             customWords.add(key)
             saveListLocked(storageKey, customWords)
-            syncStateToRustLocked()
             invalidateAnalysisCachesLocked()
         }
         customWords.sorted()
@@ -382,9 +401,11 @@ class McPheeEngine(
 
     suspend fun removeCustomWord(word: String): List<String> = synchronized(stateLock) {
         val key = spellingKey(word)
-        if (customWords.remove(key)) {
+        if (key in customWords) {
+            val next = HashSet(customWords).apply { remove(key) }
+            configureRustPatchLocked(buildJsonObject { put("customWords", JsonArray(next.map(::JsonPrimitive))) })
+            customWords.remove(key)
             saveListLocked(storageKey, customWords)
-            syncStateToRustLocked()
             invalidateAnalysisCachesLocked()
         }
         customWords.sorted()
@@ -392,10 +413,11 @@ class McPheeEngine(
 
     suspend fun ignoreWord(word: String): List<String> = synchronized(stateLock) {
         val key = spellingKey(word)
-        if (key.isNotEmpty()) {
+        if (key.isNotEmpty() && key !in ignoredWords) {
+            val next = HashSet(ignoredWords).apply { add(key) }
+            configureRustPatchLocked(buildJsonObject { put("ignoredWords", JsonArray(next.map(::JsonPrimitive))) })
             ignoredWords.add(key)
             saveListLocked("$storageKey:ignored", ignoredWords)
-            syncStateToRustLocked()
             invalidateAnalysisCachesLocked()
         }
         ignoredWords.sorted()
@@ -403,44 +425,50 @@ class McPheeEngine(
 
     suspend fun unignoreWord(word: String): List<String> = synchronized(stateLock) {
         val key = spellingKey(word)
-        if (ignoredWords.remove(key)) {
+        if (key in ignoredWords) {
+            val next = HashSet(ignoredWords).apply { remove(key) }
+            configureRustPatchLocked(buildJsonObject { put("ignoredWords", JsonArray(next.map(::JsonPrimitive))) })
+            ignoredWords.remove(key)
             saveListLocked("$storageKey:ignored", ignoredWords)
-            syncStateToRustLocked()
             invalidateAnalysisCachesLocked()
         }
         ignoredWords.sorted()
     }
 
     suspend fun unignoreAll(): List<String> = synchronized(stateLock) {
+        if (ignoredWords.isEmpty()) return@synchronized emptyList()
+        configureRustPatchLocked(buildJsonObject { put("ignoredWords", JsonArray(emptyList())) })
         ignoredWords.clear()
         saveListLocked("$storageKey:ignored", ignoredWords)
-        syncStateToRustLocked()
         invalidateAnalysisCachesLocked()
         emptyList()
     }
 
     suspend fun ignoreRepeat(norm: String): List<String> = synchronized(stateLock) {
         val key = repeatKey(norm)
-        if (key.isNotEmpty()) {
+        if (key.isNotEmpty() && key !in ignoredRepeats) {
+            val next = HashSet(ignoredRepeats).apply { add(key) }
+            configureRustPatchLocked(buildJsonObject { put("ignoredRepeats", JsonArray(next.map(::JsonPrimitive))) })
             ignoredRepeats.add(key)
-            syncStateToRustLocked()
             invalidateAnalysisCachesLocked()
         }
         ignoredRepeats.sorted()
     }
 
     suspend fun clearSessionRepeats(): Unit = synchronized(stateLock) {
+        if (ignoredRepeats.isEmpty()) return@synchronized
+        configureRustPatchLocked(buildJsonObject { put("ignoredRepeats", JsonArray(emptyList())) })
         ignoredRepeats.clear()
-        syncStateToRustLocked()
         invalidateAnalysisCachesLocked()
     }
 
     suspend fun markNotRare(word: String): List<String> = synchronized(stateLock) {
         val key = pluralKey(normWord(word))
-        if (key.isNotEmpty()) {
+        if (key.isNotEmpty() && key !in notRareWords) {
+            val next = HashSet(notRareWords).apply { add(key) }
+            configureRustPatchLocked(buildJsonObject { put("notRareWords", JsonArray(next.map(::JsonPrimitive))) })
             notRareWords.add(key)
             saveListLocked("$storageKey:notrare", notRareWords)
-            syncStateToRustLocked()
             invalidateAnalysisCachesLocked()
         }
         notRareWords.sorted()
@@ -448,9 +476,11 @@ class McPheeEngine(
 
     suspend fun unmarkNotRare(word: String): List<String> = synchronized(stateLock) {
         val key = pluralKey(normWord(word))
-        if (notRareWords.remove(key)) {
+        if (key in notRareWords) {
+            val next = HashSet(notRareWords).apply { remove(key) }
+            configureRustPatchLocked(buildJsonObject { put("notRareWords", JsonArray(next.map(::JsonPrimitive))) })
+            notRareWords.remove(key)
             saveListLocked("$storageKey:notrare", notRareWords)
-            syncStateToRustLocked()
             invalidateAnalysisCachesLocked()
         }
         notRareWords.sorted()
@@ -458,10 +488,11 @@ class McPheeEngine(
 
     suspend fun markRepeatExempt(word: String): List<String> = synchronized(stateLock) {
         val key = pluralKey(normWord(word))
-        if (key.isNotEmpty()) {
+        if (key.isNotEmpty() && key !in repeatExemptWords) {
+            val next = HashSet(repeatExemptWords).apply { add(key) }
+            configureRustPatchLocked(buildJsonObject { put("repeatExemptWords", JsonArray(next.map(::JsonPrimitive))) })
             repeatExemptWords.add(key)
             saveListLocked("$storageKey:repeat_exempt", repeatExemptWords)
-            syncStateToRustLocked()
             invalidateAnalysisCachesLocked()
         }
         repeatExemptWords.sorted()
@@ -469,9 +500,11 @@ class McPheeEngine(
 
     suspend fun unmarkRepeatExempt(word: String): List<String> = synchronized(stateLock) {
         val key = pluralKey(normWord(word))
-        if (repeatExemptWords.remove(key)) {
+        if (key in repeatExemptWords) {
+            val next = HashSet(repeatExemptWords).apply { remove(key) }
+            configureRustPatchLocked(buildJsonObject { put("repeatExemptWords", JsonArray(next.map(::JsonPrimitive))) })
+            repeatExemptWords.remove(key)
             saveListLocked("$storageKey:repeat_exempt", repeatExemptWords)
-            syncStateToRustLocked()
             invalidateAnalysisCachesLocked()
         }
         repeatExemptWords.sorted()
@@ -480,10 +513,15 @@ class McPheeEngine(
     suspend fun setPersonalTypo(wrong: String, right: String): Map<String, String> = synchronized(stateLock) {
         val lk = spellingKey(wrong)
         val rv = right.trim()
-        if (lk.isNotEmpty() && rv.isNotEmpty() && lk != spellingKey(rv)) {
+        if (lk.isNotEmpty() && rv.isNotEmpty() && lk != spellingKey(rv) && personalTypos[lk] != rv) {
+            val next = LinkedHashMap(personalTypos).apply { put(lk, rv) }
+            configureRustPatchLocked(
+                buildJsonObject {
+                    put("personalTypos", JsonObject(next.mapValues { JsonPrimitive(it.value) }))
+                },
+            )
             personalTypos[lk] = rv
             saveMapLocked("$storageKey:personal_typos", personalTypos)
-            syncStateToRustLocked()
             invalidateAnalysisCachesLocked()
         }
         LinkedHashMap(personalTypos)
@@ -491,9 +529,15 @@ class McPheeEngine(
 
     suspend fun removePersonalTypo(wrong: String): Map<String, String> = synchronized(stateLock) {
         val lk = spellingKey(wrong)
-        if (personalTypos.remove(lk) != null) {
+        if (lk in personalTypos) {
+            val next = LinkedHashMap(personalTypos).apply { remove(lk) }
+            configureRustPatchLocked(
+                buildJsonObject {
+                    put("personalTypos", JsonObject(next.mapValues { JsonPrimitive(it.value) }))
+                },
+            )
+            personalTypos.remove(lk)
             saveMapLocked("$storageKey:personal_typos", personalTypos)
-            syncStateToRustLocked()
             invalidateAnalysisCachesLocked()
         }
         LinkedHashMap(personalTypos)
@@ -501,7 +545,7 @@ class McPheeEngine(
 
     /**
      * Replaces in-memory personal knowledge sets from the authoritative PersonalKnowledgeStore
-     * without bouncing back through storage writes.
+     * atomically (committing to Rust first so a rejected style bundle leaves Kotlin unchanged).
      */
     fun applyPersonalKnowledge(
         custom: Collection<String>,
@@ -512,34 +556,63 @@ class McPheeEngine(
         repeatExempt: Set<String>,
         formIndex: PersonalFormIndex? = null,
     ) = synchronized(stateLock) {
-        customWords.clear()
-        (custom + contacts).forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(customWords::add) }
-        customForms = custom.toList()
-        contactForms = contacts.toList()
-        ignoredWords.clear()
-        ignored.forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(ignoredWords::add) }
-        notRareWords.clear()
-        notRare.forEach { w -> pluralKey(normWord(w)).takeIf { it.isNotEmpty() }?.let(notRareWords::add) }
-        repeatExemptWords.clear()
-        repeatExempt.forEach { w -> pluralKey(normWord(w)).takeIf { it.isNotEmpty() }?.let(repeatExemptWords::add) }
-        personalTypos.clear()
-        typos.forEach { (k, v) ->
-            val lk = spellingKey(k)
-            val rv = v.trim()
-            if (lk.isNotEmpty() && rv.isNotEmpty() && lk != spellingKey(rv)) {
-                personalTypos[lk] = rv
+        val nextCustomWords = HashSet<String>().apply {
+            (custom + contacts).forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(::add) }
+        }
+        val nextCustomForms = custom.toList()
+        val nextContactForms = contacts.toList()
+        val nextIgnored = HashSet<String>().apply {
+            ignored.forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(::add) }
+        }
+        val nextNotRare = HashSet<String>().apply {
+            notRare.forEach { w -> pluralKey(normWord(w)).takeIf { it.isNotEmpty() }?.let(::add) }
+        }
+        val nextRepeatExempt = HashSet<String>().apply {
+            repeatExempt.forEach { w -> pluralKey(normWord(w)).takeIf { it.isNotEmpty() }?.let(::add) }
+        }
+        val nextTypos = LinkedHashMap<String, String>().apply {
+            typos.forEach { (k, v) ->
+                val lk = spellingKey(k)
+                val rv = v.trim()
+                if (lk.isNotEmpty() && rv.isNotEmpty() && lk != spellingKey(rv)) {
+                    put(lk, rv)
+                }
             }
         }
-        if (formIndex != null) {
-            personalFormIndex = formIndex
+        val nextFormIndex = formIndex ?: personalFormIndex
+        val patch = buildJsonObject {
+            put("customWords", JsonArray(nextCustomWords.map(::JsonPrimitive)))
+            put("customForms", JsonArray(nextCustomForms.map(::JsonPrimitive)))
+            put("contactForms", JsonArray(nextContactForms.map(::JsonPrimitive)))
+            put("ignoredWords", JsonArray(nextIgnored.map(::JsonPrimitive)))
+            put("notRareWords", JsonArray(nextNotRare.map(::JsonPrimitive)))
+            put("repeatExemptWords", JsonArray(nextRepeatExempt.map(::JsonPrimitive)))
+            put("personalTypos", JsonObject(nextTypos.mapValues { JsonPrimitive(it.value) }))
+            put("personalStyle", json.encodeToJsonElement(nextFormIndex.toBundle()))
         }
-        syncStateToRustLocked()
+        configureRustPatchLocked(patch)
+        customWords.clear()
+        customWords.addAll(nextCustomWords)
+        customForms = nextCustomForms
+        contactForms = nextContactForms
+        ignoredWords.clear()
+        ignoredWords.addAll(nextIgnored)
+        notRareWords.clear()
+        notRareWords.addAll(nextNotRare)
+        repeatExemptWords.clear()
+        repeatExemptWords.addAll(nextRepeatExempt)
+        personalTypos.clear()
+        personalTypos.putAll(nextTypos)
+        personalFormIndex = nextFormIndex
         invalidateAnalysisCachesLocked()
     }
 
     fun setPersonalFormIndex(index: PersonalFormIndex) = synchronized(stateLock) {
+        val patch = buildJsonObject {
+            put("personalStyle", json.encodeToJsonElement(index.toBundle()))
+        }
+        configureRustPatchLocked(patch)
         personalFormIndex = index
-        syncStateToRustLocked()
         invalidateAnalysisCachesLocked()
     }
 
@@ -607,13 +680,23 @@ class McPheeEngine(
         val args = buildJsonObject {
             put("text", JsonPrimitive(safeText))
             put("styleId", JsonPrimitive(styleId))
-            put("opts", buildJsonObject { put("profile", JsonPrimitive(profile)) })
+            put(
+                "opts",
+                buildJsonObject {
+                    put("profile", JsonPrimitive(profile))
+                    put("excludeMode", JsonPrimitive("core"))
+                },
+            )
         }
         val raw = McpheeNativeBridge.dispatch(handle, "convertCaps", args)
             ?: throw IllegalStateException("MCPHEE_CONVERT_CAPS_NULL")
         coroutineContext.ensureActive()
         val resp = json.decodeFromJsonElement<ConvertCapsResponse>(raw)
-        McPheeCapsConversion(text = resp.text, changeCount = resp.changes.size)
+        val patchedText = applyUtf16EditsPreservingOriginal(
+            original = text,
+            spans = resp.changes.map { Triple(it.start, it.end, it.to) },
+        )
+        McPheeCapsConversion(text = patchedText, changeCount = resp.changes.size)
     }
 
     suspend fun originReport(
@@ -625,7 +708,13 @@ class McPheeEngine(
         val safeText = McpheeNativeBridge.sanitizeUnpairedSurrogatesPreservingOffsets(text)
         val args = buildJsonObject {
             put("text", JsonPrimitive(safeText))
-            put("opts", buildJsonObject { put("profile", JsonPrimitive(profile)) })
+            put(
+                "opts",
+                buildJsonObject {
+                    put("profile", JsonPrimitive(profile))
+                    put("excludeMode", JsonPrimitive("core"))
+                },
+            )
         }
         val raw = McpheeNativeBridge.dispatch(handle, "originReport", args)
             ?: throw IllegalStateException("MCPHEE_ORIGIN_REPORT_NULL")
@@ -635,9 +724,12 @@ class McPheeEngine(
 
     suspend fun ignoreOriginSuggestion(word: String): Unit = synchronized(stateLock) {
         val lower = spellingKey(word)
-        if (lower.isNotEmpty()) {
+        if (lower.isNotEmpty() && lower !in ignoredOriginSuggestions) {
+            val next = HashSet(ignoredOriginSuggestions).apply { add(lower) }
+            configureRustPatchLocked(
+                buildJsonObject { put("ignoredOriginSuggestions", JsonArray(next.map(::JsonPrimitive))) },
+            )
             ignoredOriginSuggestions.add(lower)
-            syncStateToRustLocked()
         }
     }
 
@@ -658,6 +750,10 @@ class McPheeEngine(
             initDurationMs = initDurationMs,
             lastAnalyzeDurationMs = lastAnalyzeDurationMs,
         )
+    }
+
+    internal fun cacheSizesForTest(): Pair<Int, Int> = synchronized(stateLock) {
+        analyzeCache.size to imeCache.size
     }
 
     override fun close() {
@@ -685,9 +781,13 @@ class McPheeEngine(
         return h
     }
 
-    private fun syncStateToRustLocked(defaultProfile: String? = null) {
+    private fun configureRustPatchLocked(patch: JsonObject) {
         val h = nativeHandle
         if (h <= 0L) return
+        McpheeNativeBridge.dispatch(h, "configure", patch)
+    }
+
+    private fun syncFullStateToRustLocked(defaultProfile: String? = null) {
         val cfg = buildJsonObject {
             if (defaultProfile != null) put("defaultProfile", JsonPrimitive(defaultProfile))
             put("customWords", JsonArray(customWords.map(::JsonPrimitive)))
@@ -704,7 +804,7 @@ class McPheeEngine(
             )
             put("personalStyle", json.encodeToJsonElement(personalFormIndex.toBundle()))
         }
-        McpheeNativeBridge.dispatch(h, "configure", cfg)
+        configureRustPatchLocked(cfg)
     }
 
     private fun loadPersistedListsLocked() {
@@ -759,25 +859,74 @@ class McPheeEngine(
 
         private const val MAX_ANALYZE_CACHE_ENTRIES = 12
         private const val MAX_IME_CACHE_ENTRIES = 6
-        private val COMBINING_RE = Regex("[\\u0300-\\u036f]")
+        private val WORD_RE = Regex("[\\p{L}\\p{M}\\p{N}_]+(?:['\\u2019][\\p{L}\\p{M}\\p{N}_]+)*")
 
-        private fun spellingKey(word: String): String =
-            word.lowercase(Locale.US).replace('\u2019', '\'')
-
-        private fun normWord(word: String): String {
-            val nfd = Normalizer.normalize(word, Normalizer.Form.NFD)
-            return COMBINING_RE.replace(nfd, "").lowercase(Locale.US).replace('\u2019', '\'')
+        internal fun computeSpecDigest(rulesBytes: ByteArray, vocabBytes: ByteArray): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            md.update(rulesBytes)
+            md.update(byteArrayOf(0))
+            md.update(vocabBytes)
+            return md.digest().joinToString("") { "%02x".format(it) }
         }
 
-        private fun repeatKey(phrase: String): String =
-            phrase.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ") { normWord(it) }
-
-        private fun pluralKey(norm: String): String {
-            if (norm.length <= 3 || !norm.endsWith("s") || norm.endsWith("ss") || norm.endsWith("us") || norm.endsWith("is")) {
-                return norm
+        /**
+         * Applies non-overlapping UTF-16 replacement spans directly onto [original], keeping all
+         * untouched characters (including any unpaired UTF-16 surrogates) byte-for-byte intact.
+         */
+        internal fun applyUtf16EditsPreservingOriginal(
+            original: String,
+            spans: List<Triple<Int, Int, String>>,
+        ): String {
+            if (spans.isEmpty()) return original
+            val sorted = spans.sortedWith(compareBy<Triple<Int, Int, String>> { it.first }.thenBy { it.second })
+            val n = original.length
+            var cursor = 0
+            for ((start, end, _) in sorted) {
+                require(start in 0..n && end in start..n && start >= cursor) {
+                    "MCPHEE_INVALID_EDIT_SPAN: [$start, $end) after $cursor in len=$n"
+                }
+                require(!splitsSurrogatePair(original, start) && !splitsSurrogatePair(original, end)) {
+                    "MCPHEE_SURROGATE_BOUNDARY_SPLIT: [$start, $end)"
+                }
+                cursor = end
             }
-            if (norm.endsWith("ies") && norm.length > 4) return norm.dropLast(3) + "y"
-            return norm.dropLast(1)
+            val out = StringBuilder(n + 16)
+            cursor = 0
+            for ((start, end, replacement) in sorted) {
+                if (start > cursor) out.append(original, cursor, start)
+                out.append(replacement)
+                cursor = end
+            }
+            if (cursor < n) out.append(original, cursor, n)
+            return out.toString()
+        }
+
+        private fun splitsSurrogatePair(s: String, idx: Int): Boolean =
+            idx > 0 && idx < s.length && Character.isHighSurrogate(s[idx - 1]) && Character.isLowSurrogate(s[idx])
+
+        private fun normalizePlain(s: String): String {
+            val nfc = if (Normalizer.isNormalized(s, Normalizer.Form.NFC)) s else Normalizer.normalize(s, Normalizer.Form.NFC)
+            return if ('\u2019' in nfc) nfc.replace('\u2019', '\'') else nfc
+        }
+
+        private fun spellingKey(word: String): String =
+            normalizePlain(word).lowercase(Locale.US)
+
+        private fun normWord(word: String): String {
+            val n = spellingKey(word)
+            return if (n.endsWith("'s") && n.length > 2) n.dropLast(2) else n
+        }
+
+        private fun pluralKey(norm: String): String =
+            if (norm.codePointCount(0, norm.length) > 4 && norm.endsWith("s") && !norm.endsWith("ss")) {
+                norm.dropLast(1)
+            } else {
+                norm
+            }
+
+        private fun repeatKey(value: String): String {
+            val tokens = WORD_RE.findAll(value).map { spellingKey(it.value) }.toList()
+            return if (tokens.size > 1) tokens.joinToString(" ") else pluralKey(normWord(value))
         }
     }
 }

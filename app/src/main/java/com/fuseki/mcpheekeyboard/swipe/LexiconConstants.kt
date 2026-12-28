@@ -63,6 +63,7 @@ fun interface LexiconFilter {
     fun properDisplay(lower: String): String? = null
     fun isDictionaryWord(lower: String): Boolean = false
     fun isNoSuggest(lower: String): Boolean = false
+    fun prepare(words: Collection<String>) {}
     fun forEachExtension(maxLen: Int, includeLongLower: Boolean, emit: (String, String) -> Unit) {}
 
     companion object {
@@ -75,25 +76,146 @@ fun interface LexiconFilter {
             val spec = McPheeSpec.get()
             val vocab = spec.vocabulary
             return object : LexiconFilter {
-                override fun classify(wordLower: String): LexiconWordTier = when {
-                    wordLower in LexiconConstants.WEB_TYPO_TOKENS -> LexiconWordTier.REJECTED
-                    active.isNoSuggestLower(wordLower) -> LexiconWordTier.NO_SUGGEST
-                    wordLower in vocab.shortAcronymsByLower -> LexiconWordTier.PROPER_NOUN
-                    active.isSuggestable(wordLower) || wordLower in spec.vocabLowercase ->
-                        LexiconWordTier.STANDARD
-                    properDisplay(wordLower) != null -> LexiconWordTier.PROPER_NOUN
-                    else -> LexiconWordTier.REJECTED
+                private val cacheLock = Any()
+
+                @Volatile
+                private var preparedFlags: HashMap<String, Byte>? = null
+
+                @Volatile
+                private var preparedCaps: HashMap<String, String>? = null
+
+                @Volatile
+                private var cachedSuggestable: List<String>? = null
+
+                @Volatile
+                private var cachedCapitalized: List<Pair<String, String>>? = null
+
+                private fun ensureExtensionsLoaded() {
+                    if (cachedSuggestable != null && cachedCapitalized != null) return
+                    synchronized(cacheLock) {
+                        if (cachedSuggestable == null) {
+                            val list = ArrayList<String>(32_768)
+                            active.forEachSuggestableWord(4, HunspellDictionary.MAX_INDEX_LEN) { w ->
+                                if (w.length == 4 && (w in vocab.editorial || ROMAN_NUMERAL.matches(w))) {
+                                    return@forEachSuggestableWord
+                                }
+                                if (w.all { it in 'a'..'z' }) list.add(w)
+                            }
+                            cachedSuggestable = list
+                        }
+                        if (cachedCapitalized == null) {
+                            val pairs = ArrayList<Pair<String, String>>(16_384)
+                            active.forEachCapitalizedWord { key, display ->
+                                if (key.length in 3..HunspellDictionary.MAX_INDEX_LEN && key.all { it in 'a'..'z' }) {
+                                    pairs.add(key to display)
+                                }
+                            }
+                            cachedCapitalized = pairs
+                        }
+                    }
                 }
 
-                override fun isDictionaryWord(lower: String) =
-                    active.isSuggestable(lower) || active.hasCapitalizedForm(lower)
+                override fun prepare(words: Collection<String>) {
+                    synchronized(cacheLock) {
+                        val existingFlags = preparedFlags
+                        val missing = ArrayList<String>(words.size)
+                        val seenMissing = HashSet<String>(words.size)
+                        for (w in words) {
+                            if ((existingFlags == null || !existingFlags.containsKey(w)) && seenMissing.add(w)) {
+                                missing.add(w)
+                            }
+                        }
+                        if (missing.isNotEmpty()) {
+                            val batch = active.classifyBatch(missing)
+                            val nextFlags = if (existingFlags != null) {
+                                HashMap<String, Byte>(existingFlags.size + missing.size).apply { putAll(existingFlags) }
+                            } else {
+                                HashMap<String, Byte>(missing.size * 2)
+                            }
+                            val nextCaps = if (preparedCaps != null) {
+                                HashMap<String, String>(preparedCaps!!.size + batch.capitalizedDisplays.size).apply {
+                                    putAll(preparedCaps!!)
+                                }
+                            } else {
+                                HashMap<String, String>(batch.capitalizedDisplays.size * 2)
+                            }
+                            for (i in missing.indices) {
+                                nextFlags[missing[i]] = batch.flags[i]
+                            }
+                            for ((idx, disp) in batch.capitalizedDisplays) {
+                                nextCaps[missing[idx]] = disp
+                            }
+                            preparedFlags = nextFlags
+                            preparedCaps = nextCaps
+                        }
+                    }
+                    ensureExtensionsLoaded()
+                }
 
-                override fun isNoSuggest(lower: String) = active.isNoSuggestLower(lower)
+                override fun classify(wordLower: String): LexiconWordTier {
+                    if (wordLower in LexiconConstants.WEB_TYPO_TOKENS) return LexiconWordTier.REJECTED
+                    val cached = preparedFlags?.get(wordLower)
+                    if (cached != null) {
+                        val f = cached.toInt()
+                        if ((f and HunspellDictionary.FLAG_NO_SUGGEST) != 0) return LexiconWordTier.NO_SUGGEST
+                        if (wordLower in vocab.shortAcronymsByLower) return LexiconWordTier.PROPER_NOUN
+                        if ((f and HunspellDictionary.FLAG_SUGGESTABLE) != 0 || wordLower in spec.vocabLowercase) {
+                            return LexiconWordTier.STANDARD
+                        }
+                        if (spec.vocabCasedByLower.containsKey(wordLower) || (f and HunspellDictionary.FLAG_HAS_CAP) != 0) {
+                            return LexiconWordTier.PROPER_NOUN
+                        }
+                        return LexiconWordTier.REJECTED
+                    }
+                    return when {
+                        active.isNoSuggestLower(wordLower) -> LexiconWordTier.NO_SUGGEST
+                        wordLower in vocab.shortAcronymsByLower -> LexiconWordTier.PROPER_NOUN
+                        active.isSuggestable(wordLower) || wordLower in spec.vocabLowercase ->
+                            LexiconWordTier.STANDARD
+                        properDisplay(wordLower) != null -> LexiconWordTier.PROPER_NOUN
+                        else -> LexiconWordTier.REJECTED
+                    }
+                }
 
-                override fun properDisplay(lower: String): String? =
-                    spec.vocabCasedByLower[lower] ?: active.capitalizedDisplay(lower)
+                override fun isDictionaryWord(lower: String): Boolean {
+                    val cached = preparedFlags?.get(lower)
+                    if (cached != null) {
+                        val f = cached.toInt()
+                        return (f and (HunspellDictionary.FLAG_SUGGESTABLE or HunspellDictionary.FLAG_HAS_CAP)) != 0
+                    }
+                    return active.isSuggestable(lower) || active.hasCapitalizedForm(lower)
+                }
+
+                override fun isNoSuggest(lower: String): Boolean {
+                    val cached = preparedFlags?.get(lower)
+                    if (cached != null) {
+                        return (cached.toInt() and HunspellDictionary.FLAG_NO_SUGGEST) != 0
+                    }
+                    return active.isNoSuggestLower(lower)
+                }
+
+                override fun properDisplay(lower: String): String? {
+                    spec.vocabCasedByLower[lower]?.let { return it }
+                    val flags = preparedFlags
+                    if (flags != null && flags.containsKey(lower)) {
+                        return preparedCaps?.get(lower)
+                    }
+                    return active.capitalizedDisplay(lower)
+                }
 
                 override fun forEachExtension(maxLen: Int, includeLongLower: Boolean, emit: (String, String) -> Unit) {
+                    if (maxLen <= HunspellDictionary.MAX_INDEX_LEN) {
+                        ensureExtensionsLoaded()
+                        val suggestable = cachedSuggestable.orEmpty()
+                        val upper = if (includeLongLower) maxLen else 4
+                        for (w in suggestable) {
+                            if (w.length <= upper) emit(w, w)
+                        }
+                        for ((key, display) in cachedCapitalized.orEmpty()) {
+                            if (key.length <= maxLen) emit(key, display)
+                        }
+                        return
+                    }
                     active.forEachSuggestableWord(4, if (includeLongLower) maxLen else 4) { w ->
                         if (w.length == 4 && (w in vocab.editorial || ROMAN_NUMERAL.matches(w))) {
                             return@forEachSuggestableWord
@@ -124,6 +246,24 @@ internal data class IndexedWord(
     val ambiguous: Boolean = false,
 )
 
+internal fun LexiconFilter.prepareForLexicon(
+    listedWords: ListedWords,
+    commonNames: List<String>,
+) {
+    val spec = McPheeSpec.get()
+    val vocab = spec.vocabulary
+    val candidates = ArrayList<String>(
+        vocab.ranked.size + listedWords.list.size + vocab.displayByLower.size + commonNames.size,
+    )
+    candidates.addAll(vocab.ranked.keys)
+    candidates.addAll(listedWords.list)
+    candidates.addAll(vocab.displayByLower.keys)
+    for (name in commonNames) {
+        candidates.add(LexiconConstants.nameLettersKey(name))
+    }
+    prepare(candidates)
+}
+
 internal fun LexiconFilter.forEachIndexedWord(
     listedWords: ListedWords,
     commonNames: List<String>,
@@ -131,6 +271,7 @@ internal fun LexiconFilter.forEachIndexedWord(
     includeLongLower: Boolean,
     emit: (IndexedWord) -> Unit,
 ) {
+    prepareForLexicon(listedWords, commonNames)
     val spec = McPheeSpec.get()
     val vocab = spec.vocabulary
     val names = LinkedHashMap<String, String>()

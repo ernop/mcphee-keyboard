@@ -1,7 +1,6 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
-import java.nio.charset.Charset
-import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Thin Kotlin handle over an immutable Rust `mcphee_core::hunspell::HunspellDict` stored inside
@@ -11,7 +10,15 @@ import java.util.Locale
  */
 internal class HunspellDictionary private constructor(
     internal val nativeHandle: Long,
-) {
+) : AutoCloseable {
+
+    data class BatchClassification(
+        val flags: ByteArray,
+        val capitalizedDisplays: HashMap<Int, String>,
+    )
+
+    private val closed = AtomicBoolean(false)
+
     fun contains(word: String): Boolean =
         McpheeNativeBridge.hunspellContains(nativeHandle, word)
 
@@ -29,6 +36,37 @@ internal class HunspellDictionary private constructor(
 
     fun isNoSuggestLower(lower: String): Boolean =
         McpheeNativeBridge.hunspellIsNoSuggestLower(nativeHandle, lower)
+
+    /**
+     * Classifies a batch of lowercase words in a single JNI round-trip, returning bitflags per word
+     * (`1=suggestable, 2=hasCap, 4=noSuggest, 8=hasLower`) and capitalized display forms.
+     */
+    fun classifyBatch(words: List<String>): BatchClassification {
+        if (words.isEmpty()) return BatchClassification(ByteArray(0), HashMap())
+        val joined = words.joinToString("\n")
+        val blob = McpheeNativeBridge.hunspellClassifyBatch(nativeHandle, joined)
+        val n = blob.length
+        val flagsEnd = blob.indexOf('\n').let { if (it < 0) n else it }
+        check(flagsEnd == words.size) {
+            "MCPHEE_HUNSPELL_BATCH_SIZE_MISMATCH: expected=${words.size} got=$flagsEnd"
+        }
+        val flags = ByteArray(words.size)
+        for (i in 0 until flagsEnd) {
+            flags[i] = (blob[i].code - '0'.code).toByte()
+        }
+        val caps = HashMap<Int, String>()
+        var pos = flagsEnd + 1
+        while (pos < n) {
+            val nl = blob.indexOf('\n', pos).let { if (it < 0) n else it }
+            val tab = blob.indexOf('\t', pos)
+            if (tab in pos until nl) {
+                val idx = blob.substring(pos, tab).toInt()
+                caps[idx] = blob.substring(tab + 1, nl)
+            }
+            pos = nl + 1
+        }
+        return BatchClassification(flags, caps)
+    }
 
     fun forEachCapitalizedWord(action: (String, String) -> Unit) {
         val blob = McpheeNativeBridge.hunspellExportCapitalized(nativeHandle)
@@ -59,41 +97,21 @@ internal class HunspellDictionary private constructor(
         }
     }
 
+    override fun close() {
+        if (closed.compareAndSet(false, true)) {
+            McpheeNativeBridge.destroyHunspell(nativeHandle)
+        }
+    }
+
     companion object {
         const val MAX_INDEX_LEN = 24
-        private val WHITESPACE_RE = Regex("\\s+")
-
-        /**
-         * Reads the declarative `SET <encoding>` header from raw `.aff` bytes so `.aff` and `.dic`
-         * files are decoded honestly from their own metadata rather than filename sniffing.
-         */
-        fun detectCharsetFromAff(affBytes: ByteArray): Charset {
-            val headerLen = minOf(affBytes.size, 4096)
-            val asciiHead = String(affBytes, 0, headerLen, Charsets.ISO_8859_1)
-            for (rawLine in asciiHead.lineSequence()) {
-                val line = rawLine.trim()
-                if (line.isEmpty() || line.startsWith("#")) continue
-                val parts = line.split(WHITESPACE_RE)
-                if (parts.size >= 2 && parts[0] == "SET") {
-                    return when (parts[1].uppercase(Locale.US)) {
-                        "UTF-8", "UTF8" -> Charsets.UTF_8
-                        "ISO8859-1", "ISO-8859-1", "LATIN1" -> Charsets.ISO_8859_1
-                        else -> Charset.forName(parts[1])
-                    }
-                }
-            }
-            return Charsets.UTF_8
-        }
+        const val FLAG_SUGGESTABLE = 1
+        const val FLAG_HAS_CAP = 2
+        const val FLAG_NO_SUGGEST = 4
+        const val FLAG_HAS_LOWER = 8
 
         fun parseBytes(id: String, affBytes: ByteArray, dicBytes: ByteArray): HunspellDictionary =
             HunspellDictionary(McpheeNativeBridge.createHunspell(id, affBytes, dicBytes))
-
-        fun parse(affText: String, dicText: String, id: String = "en_US"): HunspellDictionary {
-            // Text has already been decoded to Unicode; prepend SET UTF-8 if aff declared ISO8859-1
-            // so Rust decodes the UTF-8 bytes faithfully without re-applying Latin-1 byte mapping.
-            val normalizedAff = affText.replace(Regex("(?m)^SET\\s+ISO[-_]?8859-1\\b"), "SET UTF-8")
-            return parseBytes(id, normalizedAff.toByteArray(Charsets.UTF_8), dicText.toByteArray(Charsets.UTF_8))
-        }
 
         internal fun osaDistanceMax2(a: String, b: String, r0: IntArray, r1: IntArray, r2: IntArray): Int {
             val m = a.length

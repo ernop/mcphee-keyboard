@@ -72,6 +72,7 @@ data class McPheeInitInfo(
     val customWords: Int = 0,
     val ignoredWords: Int = 0,
     val notRareWords: Int = 0,
+    val specDigest: String = "",
 )
 
 @Serializable
@@ -217,6 +218,7 @@ data class McPheeLocalFixPlan(
     val edits: List<McPheeFix> = emptyList(),
     val wordChangeCount: Int = 0,
     val spaceRuns: Int = 0,
+    val grammarFailure: String? = null,
 )
 
 @Serializable

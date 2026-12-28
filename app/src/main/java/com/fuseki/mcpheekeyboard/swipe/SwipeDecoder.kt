@@ -439,7 +439,17 @@ class SwipeDecoder private constructor(
         }
 
         if (stage1Pool.isEmpty()) return emptyList()
-        stage1Pool.sortWith { a, b -> a.s1Score.compareTo(b.s1Score) }
+        stage1Pool.sortWith { a, b ->
+            val cmp = a.s1Score.compareTo(b.s1Score)
+            if (cmp != 0) cmp
+            else {
+                val ia = if (a.customEntry == null) a.baseIdx else Int.MAX_VALUE
+                val ib = if (b.customEntry == null) b.baseIdx else Int.MAX_VALUE
+                val ic = ia.compareTo(ib)
+                if (ic != 0) ic
+                else a.customEntry?.display.orEmpty().compareTo(b.customEntry?.display.orEmpty())
+            }
+        }
 
         val prevLow = previousWord?.replace('\u2019', '\'')?.lowercase(Locale.US)
         val prevId = prevLow?.let(listedWords::idOf) ?: -1
@@ -564,7 +574,7 @@ class SwipeDecoder private constructor(
 
         // Reserve only the winning slot for a plausible ordinary word. Sorting every name
         // behind every ordinary word used to hide even excellent matches from the strip.
-        scored.sortBy { it.candidate.score }
+        scored.sortWith(compareBy<ScoredSwipeCandidate> { it.candidate.score }.thenBy { it.candidate.word })
         if (scored.firstOrNull()?.deferToOrdinaryWord == true) {
             val regular = scored.indexOfFirst { !it.deferToOrdinaryWord }
             if (regular >= 0 && scored[regular].candidate.score <= scored.first().candidate.score + ORDINARY_WORD_MARGIN) {

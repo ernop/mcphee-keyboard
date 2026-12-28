@@ -66,9 +66,8 @@ data class TargetWordSpan(
 object McPheeThesaurus {
 
     private val ALPHA_WORD_RE = Regex("^[A-Za-z][A-Za-z'\u2019]*$")
-    private val PREV_WORD_RE = Regex("([A-Za-z'\u2019]+)$")
     private val ALL_CAPS_RE = Regex("^[A-Z]{2,}$")
-    private val TITLE_CASE_RE = Regex("^[A-Z][a-z]")
+    private val TITLE_CASE_RE = Regex("^[A-Z][a-z].*")
 
     fun matchWordCase(original: String, replacement: String): String {
         var out = when {
@@ -106,8 +105,15 @@ object McPheeThesaurus {
         }
         val word = text.substring(start, end)
         if (!ALPHA_WORD_RE.matches(word)) return null
-        val leftChunk = text.substring((start - 32).coerceAtLeast(0), start).trimEnd()
-        val prevWord = PREV_WORD_RE.find(leftChunk)?.groupValues?.getOrNull(1)?.lowercase(Locale.US).orEmpty()
+        var prevEnd = start
+        while (prevEnd > 0 && text[prevEnd - 1].isWhitespace()) prevEnd--
+        var prevStart = prevEnd
+        while (prevStart > 0 && isAsciiWordChar(text[prevStart - 1])) prevStart--
+        val prevWord = if (prevStart < prevEnd) {
+            text.substring(prevStart, prevEnd).lowercase(Locale.US)
+        } else {
+            ""
+        }
         var sLo = start
         while (sLo > 0 && text[sLo - 1] !in ".!?\n") sLo--
         var sHi = end
@@ -129,4 +135,7 @@ object McPheeThesaurus {
     }
 
     private fun isWordChar(ch: Char): Boolean = ch.isLetter() || ch == '\'' || ch == '\u2019'
+
+    private fun isAsciiWordChar(ch: Char): Boolean =
+        ch in 'A'..'Z' || ch in 'a'..'z' || ch == '\'' || ch == '\u2019'
 }

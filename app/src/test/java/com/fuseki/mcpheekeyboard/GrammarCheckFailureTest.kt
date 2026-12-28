@@ -79,7 +79,9 @@ class GrammarCheckFailureTest {
 
     @Test
     fun fixAllStillFixesTheSpellingOfATextTheCheckerPanicsOn() = runBlocking {
-        assertEquals("THERE'S children in the house.", engine.planLocalFix("THERE'S children in teh house.").text)
+        val plan = engine.planLocalFix("THERE'S children in teh house.")
+        assertEquals("THERE'S children in the house.", plan.text)
+        assertNotNull("Expected planLocalFix to surface grammarFailure when Harper panics", plan.grammarFailure)
     }
 
     /** The screens cannot run here, so this reads their source: each asks about the grammar check first. */

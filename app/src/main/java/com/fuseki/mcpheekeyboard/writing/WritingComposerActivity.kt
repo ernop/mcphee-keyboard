@@ -923,7 +923,12 @@ class WritingComposerActivity : AppCompatActivity() {
                 return@launch
             }
             if (plan.text == text) {
-                Toast.makeText(this@WritingComposerActivity, "No automatic fixes pending", Toast.LENGTH_SHORT).show()
+                val msg = if (plan.grammarFailure != null) {
+                    "No automatic fixes pending (grammar check incomplete)"
+                } else {
+                    "No automatic fixes pending"
+                }
+                Toast.makeText(this@WritingComposerActivity, msg, Toast.LENGTH_SHORT).show()
                 return@launch
             }
             recordUndo(text)
@@ -932,7 +937,12 @@ class WritingComposerActivity : AppCompatActivity() {
             editor.setSelection(plan.text.length)
             suppressTextWatcher = false
             scheduleAnalysis(delayMs = 0L)
-            Toast.makeText(this@WritingComposerActivity, "Applied ${plan.wordChangeCount} fix(es)", Toast.LENGTH_SHORT).show()
+            val msg = if (plan.grammarFailure != null) {
+                "Applied ${plan.wordChangeCount} fix(es) (grammar check incomplete)"
+            } else {
+                "Applied ${plan.wordChangeCount} fix(es)"
+            }
+            Toast.makeText(this@WritingComposerActivity, msg, Toast.LENGTH_SHORT).show()
         }
     }
 

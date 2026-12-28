@@ -128,16 +128,20 @@ class KeyboardVocabularyTest {
 
     @Test
     fun unrankedCasedWordsKeepDisplayAndRespectLowercaseAndNoSuggest() {
-        val dict = HunspellDictionary.parse("NOSUGGEST !", """
-            7
-            ByteForge
-            XYZ
-            Lumen
-            lumen
-            SecretBrand/!
-            hidden/!
-            hiddenword
-        """.trimIndent())
+        val dict = HunspellDictionary.parseBytes(
+            id = "test",
+            affBytes = "SET UTF-8\nNOSUGGEST !\n".toByteArray(Charsets.UTF_8),
+            dicBytes = """
+                7
+                ByteForge
+                XYZ
+                Lumen
+                lumen
+                SecretBrand/!
+                hidden/!
+                hiddenword
+            """.trimIndent().toByteArray(Charsets.UTF_8),
+        )
         val filter = LexiconFilter.fromHunspell(dict)
         assertEquals(LexiconWordTier.NO_SUGGEST, filter.classify("secretbrand"))
         assertEquals(LexiconWordTier.STANDARD, filter.classify("lumen"))
