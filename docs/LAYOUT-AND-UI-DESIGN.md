@@ -34,13 +34,15 @@ organization, product design, issue tracking, telemetry evaluation, and implemen
 
 ---
 
-## 2. Engine Architecture: Native Kotlin + Rust Harper JNI (Completed 2026-12-11, Aligned via `spec/rules.json` 2026-12-18)
+## 2. Engine Architecture: Unified Rust `mcphee-core` JNI + Kotlin Modality Shell (Unified 2026-12-27)
 
 QuickJS (`quickjs-kt-android`, `quickjs-kt-jvm`, `mcphee.js`, `mcphee_bridge.js`, `typo.min.js`)
-has been **completely retired** in favor of **native compiled Kotlin** (`HunspellDictionary.kt`
-+ `McPheeEngine.kt` + `McPheeSpec.kt` + `TapWordSuggester.kt` + `SwipeDecoder.kt`) paired with
-the native Rust `harper-core` grammar engine (`libharper_jni.so` via `HarperGrammarBridge.kt`)
-for whole-sentence grammar passes (zero per-keystroke JNI overhead):
+was retired on 2026-12-11, and the duplicated Kotlin linguistic re-implementation (`McPheeEngine.kt`,
+`HunspellDictionary.kt`, `McPheeThesaurus.kt`, `PersonalFormIndex.kt` matching) plus separate
+`libharper_jni.so` were unified on 2026-12-27 into **one canonical Rust crate** (`../mcphee/core`
+with `features = ["harper"]`) compiled into `libmcphee_jni.so` (via `McpheeNativeBridge.kt`) while
+keeping Android-specific tap/swipe/voice decoding (`TapWordSuggester.kt`, `SwipeDecoder.kt`,
+`VoiceDictationController.kt`) in native Kotlin:
 
 - **Init:** `616ms` → **`110ms`** (5.6× faster; parallel asset loading on `Dispatchers.Default`).
 - **Full-block `analyze` cold:** `261ms` → **`4ms`** (65× faster); cached **`0ms`**.

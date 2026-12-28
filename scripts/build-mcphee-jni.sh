@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Builds libharper_jni.so for Android (arm64-v8a + optional x86_64) and host Linux JVM tests.
+# Builds unified libmcphee_jni.so (mcphee-core + harper-core + shared Hunspell)
+# for host Linux x86_64 JVM tests and Android arm64-v8a (16KB page aligned).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$SCRIPT_DIR")"
-CRATE_DIR="$ROOT/harper-jni"
+CRATE_DIR="$ROOT/mcphee-jni"
 
 export PATH="$HOME/.cargo/bin:$PATH"
 # shellcheck source=scripts/toolchain-env.sh
@@ -25,7 +26,7 @@ fi
 echo "Using NDK: $NDK_DIR"
 cd "$CRATE_DIR"
 
-# Nothing else runs the library's own tests
+# Run crate unit tests first
 cargo test --release --lib
 
 # 1. Host Linux x86_64 library for JVM unit tests
@@ -42,7 +43,7 @@ cargo build --release --lib --target aarch64-linux-android
 
 OUT_ARM64="$ROOT/app/src/main/jniLibs/arm64-v8a"
 mkdir -p "$OUT_ARM64"
-cp "$CRATE_DIR/target/aarch64-linux-android/release/libharper_jni.so" "$OUT_ARM64/libharper_jni.so"
+cp "$CRATE_DIR/target/aarch64-linux-android/release/libmcphee_jni.so" "$OUT_ARM64/libmcphee_jni.so"
 
 if [[ "${BUILD_ANDROID_X86_64:-0}" == "1" ]]; then
   export CC_x86_64_linux_android="$TOOLCHAIN_BIN/x86_64-linux-android28-clang"
@@ -53,7 +54,7 @@ if [[ "${BUILD_ANDROID_X86_64:-0}" == "1" ]]; then
   cargo build --release --lib --target x86_64-linux-android
   OUT_X86="$ROOT/app/src/main/jniLibs/x86_64"
   mkdir -p "$OUT_X86"
-  cp "$CRATE_DIR/target/x86_64-linux-android/release/libharper_jni.so" "$OUT_X86/libharper_jni.so"
+  cp "$CRATE_DIR/target/x86_64-linux-android/release/libmcphee_jni.so" "$OUT_X86/libmcphee_jni.so"
 fi
 
-ls -lh "$CRATE_DIR/target/release/libharper_jni.so" "$OUT_ARM64/libharper_jni.so"
+ls -lh "$CRATE_DIR/target/release/libmcphee_jni.so" "$OUT_ARM64/libmcphee_jni.so"

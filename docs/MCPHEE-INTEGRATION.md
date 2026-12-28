@@ -1,21 +1,24 @@
 # McPhee on Android — Architecture and Integration Record
 
-## Active Architecture (Native Kotlin + `spec/rules.json` Parity, 2026-12-18)
+## Active Architecture (Unified Rust `mcphee-core` JNI, 2026-12-27)
+
+Android runs the **single canonical Rust linguistic engine** (`../mcphee/core`, compiled with `features = ["harper"]`) packaged into one JNI library (`mcphee-jni/` -> `libmcphee_jni.so`), shared with Web McPhee (`mcphee_core.wasm`) so zero linguistic logic is duplicated in Kotlin or JavaScript:
+
+- **Single native library (`mcphee-jni/` -> `libmcphee_jni.so`):** Exposes `McpheeNativeBridge` for `McPheeEngine` analysis, shared immutable `Arc<HunspellDict>` handles (`SharedHunspellCache` + `HunspellDictionary`), stateless personal-style conformance (`PersonalFormIndex`), and `harper-core 3.2` grammar linting + candidate scoring (`HarperGrammarBridge`).
+- **Source-freshness gate (`HarperLibraryTest`):** `mcphee-jni/build.rs` embeds a SHA-256 digest over `mcphee-jni/` + `../mcphee/core/` + `../mcphee/spec/`; `HarperLibraryTest` verifies both host Linux `x86_64` and Android `arm64-v8a` `.so` artifacts match the checked-in sources (`./scripts/build-mcphee-jni.sh`).
+- **Thin Kotlin handles:** `McPheeEngine.kt` (~430 lines, down from 3,659), `HunspellDictionary.kt` (~125 lines, down from 485), `McPheeThesaurus.kt` (~125 lines, down from 722), and `PersonalFormIndex.kt` (~275 lines, down from 709) handle coroutines, LRU caches, storage, and Android UI helpers while delegating all linguistic execution to Rust.
+- **Canonical data sync:** `app/src/main/assets/mcphee/` is synced verbatim from `../mcphee` via `./scripts/sync-mcphee.sh` (`--data-only`) and verified identically on Web (WASM/Node) and Android (JNI/JVM) by `CrossPlatformParityTest` and `PersonalStyleConformanceTest`.
+
+---
+
+## Superseded Intermediate Architecture (Native Kotlin + Separate `harper-jni`, 2026-12-11 – 2026-12-27)
 
 QuickJS (`quickjs-kt`), `mcphee.js`, `mcphee_bridge.js`, and `typo.min.js` were
-retired on 2026-12-11. Android runs a native compiled Kotlin engine
-(`McPheeEngine.kt` + `HunspellDictionary.kt` + `McPheeSpec.kt`) plus native Rust
-`harper-core` JNI (`HarperGrammarBridge.kt`) over data-only assets synced from
-`../mcphee` via `./scripts/sync-mcphee.sh` (`sync-hosts.sh --data-only`):
+retired on 2026-12-11 in favor of a native Kotlin engine + separate `libharper_jni.so`,
+which was unified into `../mcphee/core` + `libmcphee_jni.so` on 2026-12-27 to eliminate
+the 3,600+ line Kotlin/JS duplication.
 
-- **Canonical rule specification:** `app/src/main/assets/mcphee/spec/rules.json`
-  supplies all shared linguistic tables (modern supplement, contractions, common
-  typos, culture lists, stopwords, morphological stem rules, Viterbi/contextual
-  scoring parameters, and non-prose exclusions).
-- **Cross-platform parity suite:** `app/src/main/assets/mcphee/spec/parity-fixtures.json`
-  is executed verbatim by `CrossPlatformParityTest.kt` on Android JVM and by
-  `test/node/parity.js` on Web Node so semantic rules cannot drift silently.
-- **Measured native speedups vs retired QuickJS:** `init` `616ms -> 110ms` (5.6x),
+- **Measured native Kotlin vs QuickJS baseline:** `init` `616ms -> 110ms` (5.6x),
   cold `analyze` `261ms -> 4ms` (65x), `analyzeForIme` `241ms -> 8ms` (30x),
   long Hunspell typo `underilnes -> underlines` `214ms -> 6ms` (35x).
 

@@ -1,17 +1,17 @@
 # McPhee Keyboard — Project Index for Agents
 
 Standalone Android input method (`com.fuseki.mcpheekeyboard`) written in native
-Kotlin + Rust JNI (ART AOT compiled + native `libharper_jni.so`, zero JavaScript/QuickJS runtime), combining precision-tap
+Kotlin + unified Rust JNI (`libmcphee_jni.so` built from `../mcphee/core` + `mcphee-jni/`, zero JavaScript/QuickJS runtime), combining precision-tap
 (`TapWordSuggester`: one rule fitted to recorded typing, `MeantWord`, chooses the word that Space writes, `its` or `it's` by
 the odds of the two words in the contraction, `ListedWords`, and the row of suggestions marks it beforehand),
 offline slide QWERTY (`SwipeDecoder`), persistent manual-stop buffered voice dictation (`VoiceDictationController`),
 in-app `KeyboardTrainerActivity` (`DRILL` telemetry isolated from personal models), persistent SQLite clipboard
 history (text + images), a 21-layout canonical catalog (`C<N> = 26 - letterKeyCount`, geometry-only `geometry_id`,
 telemetry `layout_lineage`, including lower-right `C15E Arc` and `C16E Arc` grouped and placed by
-`scripts/optimize-ergonomic-layout.py`), and a native McPhee engine (`HunspellDictionary` + `McPheeEngine` +
-`PersonalFormIndex` DB v3 personal style rules + offline Rust `harper-core 3.3` POS-tagged grammar engine via
-`HarperGrammarBridge`) over bundled Hunspell (`en_US` + `en_US_2026`), frequency (`en-30k`), bigram (`en-bigrams`),
-and etymology (`en-origins`) data assets synced from `../mcphee` 3.18.0.
+`scripts/optimize-ergonomic-layout.py`), and the canonical Rust McPhee engine (`McpheeNativeBridge` + thin Kotlin
+handles `HunspellDictionary`, `McPheeEngine`, `PersonalFormIndex`, `HarperGrammarBridge` running `mcphee-core`
+with `harper-core 3.2` POS-tagged grammar) over bundled Hunspell (`en_US` + `en_US_2026`), frequency (`en-30k`),
+bigram (`en-bigrams`), and etymology (`en-origins` / `en-thesaurus`) data assets synced from `../mcphee` 4.0.0.
 
 All durable project decisions, measurements, and guides live in checked-in
 Markdown files linked through this index. Global workspace rules come from
@@ -43,10 +43,9 @@ organization, product requirements, UI architecture, issue tracking, and telemet
 - [docs/issues/README.md](docs/issues/README.md) — field-test & telemetry issue tracker (`01`–`14`, with verified root causes and `@ernop`'s recorded product needs).
 - [PLAN.md](PLAN.md) — active personal-keyboard style exploration track, long-term cross-device personalization north star, completed Phases 1–3 and 5, and upcoming Phases 4, 6, and 7.
 - [docs/FREE-BOARDS.md](docs/FREE-BOARDS.md) — arbitrary-position Voronoi board file format (`BoardFile`, `BoardCells`, `BoardOnScreen`, `BoardLabels`, `BoardImportActivity`, DB v12 `boards` table) paired with the browser Layout Studio (`http://input-stats.localhost/boards`).
-- [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) — active native Kotlin + `spec/rules.json` integration contract (`CrossPlatformParityTest`, `--data-only` sync) and archived historical QuickJS notes.
+- [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) — active unified Rust `mcphee-core` JNI (`mcphee-jni/` -> `libmcphee_jni.so`) + `spec/rules.json` integration contract (`CrossPlatformParityTest`, `--data-only` sync) and archived historical records.
 - [docs/KEYBOARD-VOCABULARY.md](docs/KEYBOARD-VOCABULARY.md) — tap and swipe vocabulary, typo recovery, on-device learning, and private import decisions.
 - [docs/KEY-BORDERS.md](docs/KEY-BORDERS.md) — which key a press belongs to: how the keyboard learns where each letter key is pressed and puts the borders there, how it is known what a press was meant for, the four settings of Touch Adaptation, and what was measured.
-- [docs/FREE-BOARDS.md](docs/FREE-BOARDS.md) — boards from files whose keys stand anywhere, without rows: the format of the file, the rule for the borders, what the choice of words takes from such a board, and what is recorded.
 - [docs/COMBINABLE-LETTERS-RESEARCH.md](docs/COMBINABLE-LETTERS-RESEARCH.md) — empirical & literature research on combinable letters, k-way superkeys across Ernest's corpus (`V+C` complementarity law, biomechanics × ambiguity sweet spot), and lower-right letter rearrangement for one-handed typing (`C15E Arc`, `C16E Arc`, `scripts/optimize-ergonomic-layout.py`; simulated, and out of sample only for groups the script picks from earlier sessions; which hand types not yet measured).
 - [docs/HANDWRITING-PNG-OUTPUT.md](docs/HANDWRITING-PNG-OUTPUT.md) — local offline handwritten PNG renderer (`LocalHandwritingRenderer` + bundled SIL OFL fonts), MultiImageClient-aligned AI image provider clients (`Google Nano Banana`, `OpenAI GPT Image`, `xAI Grok`, `Ideogram`, `Recraft`, `BFL FLUX`), editable `{{input}}` outer prompts, and `commitContent` / `MediaStore` / Share delivery.
 - [../mcphee/docs/ARCHITECTURE-PRINCIPLES.md](../mcphee/docs/ARCHITECTURE-PRINCIPLES.md) — shared cross-platform engineering principles (internal honesty, border quarantine, causal telemetry, Layer A/B/C separation, no fake loading placeholders, mandatory workaround call-out).
@@ -58,11 +57,11 @@ organization, product requirements, UI architecture, issue tracking, and telemet
 Run from the repository root:
 
 ```bash
-# Test and rebuild native Rust Harper JNI libs (host Linux x86_64 for JVM tests + Android arm64-v8a),
-# after every change in harper-jni/; HarperLibraryTest fails while one of them is older than its source
-./scripts/build-harper-jni.sh
+# Test and rebuild unified native Rust McPhee + Harper JNI libs (host Linux x86_64 for JVM tests + Android arm64-v8a),
+# after every change in ../mcphee/core/ or mcphee-jni/; HarperLibraryTest fails while one of them is older than its source
+./scripts/build-mcphee-jni.sh
 
-# Run all JVM unit tests (native Kotlin McPhee + Harper JNI + TapWordSuggester + SwipeDecoder) and build APK
+# Run all JVM unit tests (unified Rust McPhee JNI + TapWordSuggester + SwipeDecoder) and build APK
 ./scripts/build.sh
 
 # Build, install, enable/set IME, and open the test playground on a connected device
@@ -130,14 +129,15 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   failures it fixes and the valid behaviors it could regress), present the
   full-sample trade-offs, and back any accepted change with unit tests covering
   both sides.
-- **Native Kotlin + Rust JNI (no JS/QuickJS runtime).** Keep all live decoding, Hunspell lookup,
-  region/context fixing, repetition detection, caps/origins analysis, and personal dictionary
-  logic in native compiled Kotlin (`HunspellDictionary.kt`, `McPheeEngine.kt`, `McPheeSpec.kt`,
-  `PersonalKnowledgeStore.kt`, `TapWordSuggester.kt`, `SwipeDecoder.kt`) plus the native Rust
-  `harper-core` JNI grammar library (`harper-jni/` -> `HarperGrammarBridge.kt`) over the bundled
-  spec (`app/src/main/assets/mcphee/spec/`) and vendor assets (`app/src/main/assets/mcphee/vendor/`),
-  synced from `../mcphee` via `./scripts/sync-mcphee.sh` (`--data-only`) and verified by
-  `CrossPlatformParityTest`.
+- **Unified Rust `mcphee-core` JNI + thin Kotlin handles (no JS/QuickJS runtime or duplicated Kotlin analyzer).** Keep
+  all linguistic logic (Hunspell parsing/lookup, Viterbi phrase decoding, region/context fixing, repetition detection,
+  caps/origins/thesaurus analysis, personal-style conformance, and `harper-core` grammar) in the single canonical
+  Rust crate (`../mcphee/core`, shared with Web WASM) exposed via `mcphee-jni/` (`libmcphee_jni.so` -> `McpheeNativeBridge.kt`),
+  with thin Kotlin wrappers (`HunspellDictionary.kt`, `McPheeEngine.kt`, `PersonalFormIndex.kt`, `HarperGrammarBridge.kt`)
+  and Android-specific tap/swipe/voice code (`TapWordSuggester.kt`, `SwipeDecoder.kt`, `PersonalKnowledgeStore.kt`) over
+  the bundled spec (`app/src/main/assets/mcphee/spec/`) and vendor assets (`app/src/main/assets/mcphee/vendor/`),
+  synced from `../mcphee` via `./scripts/sync-mcphee.sh` (`--data-only`) and verified by `CrossPlatformParityTest` and
+  `HarperLibraryTest`.
 - **Internal honesty and border quarantine.** Never misclassify one concept onto another internal
   pipeline (such as stuffing synthetic image labels into clip `content`, piggybacking origin tags
   into error issues, or passing `viterbi = true` on non-Viterbi fixes). Quarantine external host

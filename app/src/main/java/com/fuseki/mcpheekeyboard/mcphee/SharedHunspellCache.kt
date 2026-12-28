@@ -7,9 +7,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 /**
- * Process-wide coalesced loader for the bundled `en_US` + `en_US_2026` Hunspell dictionaries
- * so `SwipeEngineHolder` and `McPheeEngine` share the same immutable parsed instances on Android
- * instead of parsing 1.2 MB of affix/dictionary assets twice on startup.
+ * Process-wide coalesced loader for the bundled `en_US` + `en_US_2026` Rust Hunspell handles
+ * so `SwipeEngineHolder` and `McPheeEngine` share the exact same immutable `Arc<HunspellDict>`
+ * instances in native memory without double parsing or duplicating tables on JVM heap.
  */
 internal object SharedHunspellCache {
 
@@ -64,20 +64,18 @@ internal object SharedHunspellCache {
     suspend fun parsePair(assetLoader: McPheeAssetLoader): PairResult = withContext(Dispatchers.Default) {
         coroutineScope {
             val primaryDef = async {
-                val (aff, dic) = McPheeAssetLoader.readHunspellPair(
-                    assetLoader,
-                    "vendor/typo/en_US.aff",
-                    "vendor/typo/en_US.dic",
+                HunspellDictionary.parseBytes(
+                    id = "en_US",
+                    affBytes = assetLoader.readBytes("vendor/typo/en_US.aff"),
+                    dicBytes = assetLoader.readBytes("vendor/typo/en_US.dic"),
                 )
-                HunspellDictionary.parse(aff, dic)
             }
             val dict2026Def = async {
-                val (aff, dic) = McPheeAssetLoader.readHunspellPair(
-                    assetLoader,
-                    "vendor/typo/en_US_2026.aff",
-                    "vendor/typo/en_US_2026.dic",
+                HunspellDictionary.parseBytes(
+                    id = "en_US_2026",
+                    affBytes = assetLoader.readBytes("vendor/typo/en_US_2026.aff"),
+                    dicBytes = assetLoader.readBytes("vendor/typo/en_US_2026.dic"),
                 )
-                HunspellDictionary.parse(aff, dic)
             }
             PairResult(primaryDef.await(), dict2026Def.await())
         }

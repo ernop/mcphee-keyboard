@@ -9,7 +9,6 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.io.File
 
 @Serializable
 data class HarperIssue(
@@ -32,11 +31,9 @@ class HarperAnswer<T>(
 )
 
 /**
- * JNI bridge to the native Rust `harper-core` offline English grammar engine (`libharper_jni.so`).
- *
- * - On Android (ART/Dalvik): loads `libharper_jni.so` from `jniLibs/arm64-v8a/` via `System.loadLibrary`.
- * - On host JVM tests: loads `harper-jni/target/release/libharper_jni.so` via `System.load`.
- * Fails loudly if the native library cannot be loaded so missing binaries are never hidden silently.
+ * Facade over the unified `libmcphee_jni.so` native library's `harper-core` offline English grammar
+ * engine and candidate scorer. Preserves the exact panic-isolation and non-blocking renewal contract
+ * for live typing while sharing one native `.so` with [McPheeEngine].
  */
 object HarperGrammarBridge {
 
@@ -78,26 +75,13 @@ object HarperGrammarBridge {
         untoldFailures.clear()
     }
 
-    @JvmStatic
-    private external fun nativeLint(text: String, profile: String): String?
-
-    @JvmStatic
-    private external fun nativeScoreCandidates(
-        prefixClause: String,
-        suffixClause: String,
-        candidatesJson: String,
-    ): String?
-
-    @JvmStatic
-    private external fun nativeVersion(): String?
-
     fun ensureLoaded(): String {
         loadedVersion?.let { return it }
         synchronized(loadLock) {
             loadedVersion?.let { return it }
-            loadNativeLibrary()
-            val ver = nativeVersion()?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("HARPER_JNI_VERSION_EMPTY: nativeVersion returned null/blank")
+            McpheeNativeBridge.ensureLoaded()
+            val ver = McpheeNativeBridge.harperVersion()?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("HARPER_JNI_VERSION_EMPTY: nativeHarperVersion returned null/blank")
             // Warm up Harper's curated FST dictionary & Brill POS tagger off the Main thread during init.
             lintLoaded("Warmup check.", "standard").failure?.let { place ->
                 throw IllegalStateException("HARPER_JNI_WARMUP_FAILED: $place")
@@ -109,43 +93,8 @@ object HarperGrammarBridge {
         }
     }
 
-    /**
-     * Replaces any unpaired UTF-16 surrogate with U+FFFD (1 UTF-16 code unit -> 1 UTF-16 code unit)
-     * before JNI CESU-8 conversion so valid surrogate pairs stay intact and every subsequent UTF-16
-     * offset returned by Rust maps 1:1 onto the original Java/Kotlin [String].
-     */
-    internal fun sanitizeUnpairedSurrogatesPreservingOffsets(text: String): String {
-        var sb: StringBuilder? = null
-        var i = 0
-        val n = text.length
-        while (i < n) {
-            val ch = text[i]
-            if (Character.isHighSurrogate(ch)) {
-                if (i + 1 < n && Character.isLowSurrogate(text[i + 1])) {
-                    sb?.append(ch)?.append(text[i + 1])
-                    i += 2
-                } else {
-                    if (sb == null) {
-                        sb = StringBuilder(n)
-                        sb.append(text, 0, i)
-                    }
-                    sb.append('\uFFFD')
-                    i += 1
-                }
-            } else if (Character.isLowSurrogate(ch)) {
-                if (sb == null) {
-                    sb = StringBuilder(n)
-                    sb.append(text, 0, i)
-                }
-                sb.append('\uFFFD')
-                i += 1
-            } else {
-                sb?.append(ch)
-                i += 1
-            }
-        }
-        return sb?.toString() ?: text
-    }
+    internal fun sanitizeUnpairedSurrogatesPreservingOffsets(text: String): String =
+        McpheeNativeBridge.sanitizeUnpairedSurrogatesPreservingOffsets(text)
 
     fun lint(text: String, profile: String = "standard"): HarperAnswer<List<HarperIssue>> {
         if (text.isBlank()) return HarperAnswer(emptyList())
@@ -155,8 +104,8 @@ object HarperGrammarBridge {
 
     private fun lintLoaded(safeText: String, profile: String): HarperAnswer<List<HarperIssue>> =
         json.decodeFromString(
-            nativeLint(safeText, profile)
-                ?: throw IllegalStateException("HARPER_JNI_LINT_NULL: nativeLint returned null"),
+            McpheeNativeBridge.harperLint(safeText, profile)
+                ?: throw IllegalStateException("HARPER_JNI_LINT_NULL: nativeHarperLint returned null"),
         )
 
     /**
@@ -173,7 +122,7 @@ object HarperGrammarBridge {
         ensureLoaded()
         val answer: HarperAnswer<List<Float>> = json.decodeFromString(
             nativeScoreJson(prefixClause, suffixClause, candidates)
-                ?: throw IllegalStateException("HARPER_JNI_SCORE_NULL: nativeScoreCandidates returned null"),
+                ?: throw IllegalStateException("HARPER_JNI_SCORE_NULL: nativeHarperScoreCandidates returned null"),
         )
         return answer.value?.toFloatArray() ?: throw IllegalStateException("HARPER_SCORE_PANIC ${answer.failure}")
     }
@@ -231,35 +180,16 @@ object HarperGrammarBridge {
         return answer.value.toFloatArray()
     }
 
-    /** The native scorer's JSON answer, or null when a JNI call failed. */
     private fun nativeScoreJson(prefixClause: String, suffixClause: String, candidates: List<String>): String? {
         val safePrefix = sanitizeUnpairedSurrogatesPreservingOffsets(prefixClause)
         val safeSuffix = sanitizeUnpairedSurrogatesPreservingOffsets(suffixClause)
         val candsJson = json.encodeToString(candidates.map { sanitizeUnpairedSurrogatesPreservingOffsets(it) })
-        return nativeScoreCandidates(safePrefix, safeSuffix, candsJson)
+        return McpheeNativeBridge.harperScoreCandidates(safePrefix, safeSuffix, candsJson)
     }
 
     @Synchronized
     private fun reportScoringFailure(code: String) {
         val listener = scoringFailureListener
         if (listener == null) untoldFailures.add(code) else listener(code)
-    }
-
-    private fun loadNativeLibrary() {
-        val vmName = System.getProperty("java.vm.name").orEmpty()
-        if (vmName.equals("Dalvik", ignoreCase = true)) {
-            System.loadLibrary("harper_jni")
-            return
-        }
-        val candidates = listOf(
-            File("harper-jni/target/release/libharper_jni.so"),
-            File("../harper-jni/target/release/libharper_jni.so"),
-        )
-        val hostLib = candidates.firstOrNull { it.isFile }
-            ?: throw UnsatisfiedLinkError(
-                "HARPER_HOST_LIB_MISSING: build host native lib with ./scripts/build-harper-jni.sh " +
-                    "(checked ${candidates.joinToString { it.absolutePath }})",
-            )
-        System.load(hostLib.absolutePath)
     }
 }
