@@ -2,16 +2,17 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.mcphee.HunspellDictionary
 import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
-import com.fuseki.mcpheekeyboard.suggest.OneLetterWords
+import com.fuseki.mcpheekeyboard.mcphee.McpheeNativeBridge
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.swipe.LexiconFilter
-import com.fuseki.mcpheekeyboard.swipe.LexiconWordTier
-import com.fuseki.mcpheekeyboard.swipe.ListedWords
-import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -62,14 +63,24 @@ class KeyboardVocabularyTest {
         assertEquals("the", tap.suggestForBoundary("teh").first().word)
     }
 
+    private fun classifyWords(filter: LexiconFilter, words: List<String>): List<String> {
+        val raw = McpheeNativeBridge.typingUtil(
+            "lexiconClassify",
+            buildJsonObject {
+                put("hunspellHandle", JsonPrimitive(filter.hunspellHandle))
+                put("words", JsonArray(words.map(::JsonPrimitive)))
+            },
+        ) ?: error("lexiconClassify returned null")
+        return McpheeNativeBridge.json.decodeFromJsonElement(raw)
+    }
+
     @Test
     fun shippedFrequencyLexiconHasZeroDiscardedRows() {
         val rawWords = LexiconConstants.parseWordList(TestLexiconAssets.en30kText)
         assertTrue("Expected cleaned en-30k.txt > 20k words", rawWords.size > 20_000)
-        val rejected = rawWords.filter { w ->
-            w.length >= 2 && '\'' !in w &&
-                TestLexiconAssets.lexiconFilter.classify(w) == LexiconWordTier.REJECTED
-        }
+        val candidates = rawWords.filter { w -> w.length >= 2 && '\'' !in w }
+        val tiers = classifyWords(TestLexiconAssets.lexiconFilter, candidates)
+        val rejected = candidates.filterIndexed { i, _ -> tiers[i] == "REJECTED" }
         assertTrue(
             "Shipped en-30k.txt must have zero runtime-discarded rows (got ${rejected.size}: ${rejected.take(10)})",
             rejected.isEmpty(),
@@ -78,7 +89,7 @@ class KeyboardVocabularyTest {
 
     @Test
     fun reviewedWordsAndUnrankedFourLetterEntriesStayReachable() {
-        val vocab = McPheeSpec.get().vocabulary
+        val vocab = McPheeSpec.vocab
         for ((key, display) in vocab.displayByLower) {
             if (key in vocab.shortAcronymsByLower) {
                 assertTrue(display, tap.isKnownWord(display))
@@ -87,7 +98,16 @@ class KeyboardVocabularyTest {
             }
         }
         val ranked = LexiconConstants.parseWordList(TestLexiconAssets.en30kText).toHashSet()
-        TestLexiconAssets.lexiconFilter.forEachExtension(4, includeLongLower = false) { key, display ->
+        val extRaw = McpheeNativeBridge.typingUtil(
+            "lexiconExtensions",
+            buildJsonObject {
+                put("hunspellHandle", JsonPrimitive(TestLexiconAssets.lexiconFilter.hunspellHandle))
+                put("maxLen", JsonPrimitive(4))
+                put("includeLongLower", JsonPrimitive(false))
+            },
+        ) ?: error("lexiconExtensions returned null")
+        val extensions = McpheeNativeBridge.json.decodeFromJsonElement<List<List<String>>>(extRaw)
+        for ((key, display) in extensions) {
             if (key == display && key !in ranked && key !in LexiconConstants.WEB_TYPO_TOKENS) {
                 val choices = tap.suggest(key)
                 assertTrue("$key: $choices", choices.any { it.word == key && !it.autoCommit })
@@ -119,10 +139,10 @@ class KeyboardVocabularyTest {
     fun theAppGivesTheSuggesterItsRuleAndItsOwnLists() {
         val start = Files.readString(Path.of("src/main/java/com/fuseki/mcpheekeyboard/swipe/SwipeEngineHolder.kt"))
         for (step in listOf(
-            "val rule = MeantWordRule.parse(ownAsset(MeantWordRule.ASSET))",
-            "val webList = LexiconConstants.parseWordList(ownAsset(LexiconConstants.WEB_LIST))",
-            "val oneLetterWords = OneLetterWords.parse(ownAsset(OneLetterWords.ASSET))",
-            "TapWordSuggester.fromParsed(listedWords, lexiconFilter, rule, webList, oneLetterWords, commonNames)",
+            "val ruleText = ownAsset(MeantWordRule.ASSET)",
+            "val webListText = ownAsset(LexiconConstants.WEB_LIST)",
+            "val oneLetterWordsText = ownAsset(OneLetterWords.ASSET)",
+            "TapWordSuggester.fromShared(shared, ruleText, webListText, oneLetterWordsText)",
         )) assertTrue(step, step in start)
     }
 
@@ -143,10 +163,12 @@ class KeyboardVocabularyTest {
             """.trimIndent().toByteArray(Charsets.UTF_8),
         )
         val filter = LexiconFilter.fromHunspell(dict)
-        assertEquals(LexiconWordTier.NO_SUGGEST, filter.classify("secretbrand"))
-        assertEquals(LexiconWordTier.STANDARD, filter.classify("lumen"))
-        val local = TapWordSuggester.fromParsed(
-            ListedWords(listOf("lumen", "hidden"), SwipeBigramTable.parse("")), filter, TestLexiconAssets.meantWordRule, webList = emptyList(), OneLetterWords.parse(""),
+        assertEquals(listOf("NO_SUGGEST", "STANDARD"), classifyWords(filter, listOf("secretbrand", "lumen")))
+        val local = TapWordSuggester.fromAssets(
+            en30kText = "lumen\nhidden",
+            bigramsText = "",
+            lexiconFilter = filter,
+            rule = TestLexiconAssets.meantWordRule,
         )
         assertTrue(local.isKnownWord("XYZ"))
         assertTrue(local.isKnownWord("secretbrand"))

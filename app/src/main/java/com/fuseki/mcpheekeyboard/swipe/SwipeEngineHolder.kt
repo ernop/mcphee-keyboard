@@ -205,12 +205,6 @@ object SwipeEngineHolder {
         val errorMessage: String? = null,
     )
 
-    private data class LoadedLexiconAssets(
-        val listedWords: ListedWords,
-        val lexiconFilter: LexiconFilter,
-        val commonNames: List<String>,
-    )
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val knowledgeSubscribed = java.util.concurrent.atomic.AtomicBoolean(false)
     private val knowledgeListener: (PersonalKnowledgeSnapshot) -> Unit = { coordinator.updateKnowledge(it) }
@@ -291,36 +285,15 @@ object SwipeEngineHolder {
             val t0 = SystemClock.elapsedRealtime()
             try {
                 val loader = AndroidMcPheeAssetLoader(appContext)
-                // Ensure spec/rules.json is loaded before LexiconFilter/SwipeDecoder/TapWordSuggester read it.
-                com.fuseki.mcpheekeyboard.mcphee.McPheeSpec.load(loader)
-                val (listedWords, lexiconFilter, commonNames) = coroutineScope {
-                    val wordsDef = async { LexiconConstants.parseWordList(loader.readText("vendor/wordfreq/en-30k.txt")) }
-                    val bigramsDef = async { SwipeBigramTable.parse(loader.readText("vendor/wordfreq/en-bigrams.txt")) }
-                    val hunspellDef = async { SharedHunspellCache.loadShared(loader) }
-                    val namesDef = async {
-                        LexiconConstants.parseCommonNames(loader.readText("vendor/names/common-names-en.txt"))
-                    }
-                    val hunspell = hunspellDef.await()
-                    val parsedListed = ListedWords(wordsDef.await(), bigramsDef.await())
-                    val parsedNames = namesDef.await()
-                    val filter = LexiconFilter.fromHunspell(hunspell.dict2026)
-                    // Batch-classify all lexicon candidates in one JNI round-trip before building
-                    // SwipeDecoder and TapWordSuggester concurrently (replaces ~154k per-word JNI calls).
-                    filter.prepareForLexicon(parsedListed, parsedNames)
-                    LoadedLexiconAssets(
-                        listedWords = parsedListed,
-                        lexiconFilter = filter,
-                        commonNames = parsedNames,
-                    )
-                }
                 fun ownAsset(name: String): String = appContext.assets.open(name).bufferedReader().use { it.readText() }
+                val shared = SharedHunspellCache.loadShared(loader)
                 val (builtDecoder, builtSuggester) = coroutineScope {
-                    val decoderDef = async { SwipeDecoder.fromParsed(listedWords, lexiconFilter, commonNames) }
+                    val decoderDef = async { SwipeDecoder.fromShared(shared) }
                     val suggesterDef = async {
-                        val rule = MeantWordRule.parse(ownAsset(MeantWordRule.ASSET))
-                        val webList = LexiconConstants.parseWordList(ownAsset(LexiconConstants.WEB_LIST))
-                        val oneLetterWords = OneLetterWords.parse(ownAsset(OneLetterWords.ASSET))
-                        TapWordSuggester.fromParsed(listedWords, lexiconFilter, rule, webList, oneLetterWords, commonNames)
+                        val ruleText = ownAsset(MeantWordRule.ASSET)
+                        val webListText = ownAsset(LexiconConstants.WEB_LIST)
+                        val oneLetterWordsText = ownAsset(OneLetterWords.ASSET)
+                        TapWordSuggester.fromShared(shared, ruleText, webListText, oneLetterWordsText)
                     }
                     decoderDef.await() to suggesterDef.await()
                 }

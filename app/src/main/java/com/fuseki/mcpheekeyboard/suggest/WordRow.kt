@@ -59,24 +59,13 @@ data class WordRow(
             val chip = TapSuggestion(touched, autoCommit = false, kind = TapSuggestion.Kind.LITERAL).takeUnless { touched == shown || hasPlace }
             val others = if (chip == null) words else words.filterNot { it.suggestion.word == touched }
             val fits = isWord(touched) || isWord(shown) ||
-                others.any { it.suggestion.word != shown && it.suggestion.word != touched && goesOnFrom(it.suggestion.word, question, board) }
+                others.any { it.suggestion.word != shown && it.suggestion.word != touched && engine.goesOnFromWord(it.suggestion.word, question) }
             val ofShown = if (engine.isUndecidedWord(decision)) emptyList() else listOfNotNull(toCapitalize(shown), toSave(shown))
             if (fits) return WordRow(others + ofShown, touched = chip)
 
             val marked = others.takeWhile { it.suggestion.autoCommit }
             val ofTouched = listOfNotNull(chip?.let(WordChip::Word), toCapitalize(touched), toSave(touched))
             return WordRow(marked + ofTouched + others.drop(marked.size) + (if (touched == shown) emptyList() else ofShown))
-        }
-
-        /** Whether [word] begins with a letter of every key pressed, or with the letters that were read for them. */
-        private fun goesOnFrom(word: String, question: WordQuestion, board: KeyGeometry): Boolean {
-            val touched = lettersOf(question.touched)
-            // Nobody has to type the marks of a word.
-            val letters = lettersOf(word).let { if (touched.all(Char::isLetter)) it.filter(Char::isLetter) else it }
-            if (letters.length < touched.length) return false
-            val asTouched = question.asTouched()
-            return letters.startsWith(lettersOf(question.word)) ||
-                TypedLetters.of(touched, asTouched.presses, board, question.lettersFollow).reads(letters, touched)
         }
     }
 }

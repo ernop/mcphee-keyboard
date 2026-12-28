@@ -1,63 +1,51 @@
 package com.fuseki.mcpheekeyboard.swipe
 
+import com.fuseki.mcpheekeyboard.mcphee.McpheeNativeBridge
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
-import com.fuseki.mcpheekeyboard.suggest.withFirstCapital
-import java.util.Locale
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonPrimitive
 
-/** Pure-Kotlin helpers for auto-spacing, shift casing, bigram lookback, and candidate formatting. */
+/** Thin Kotlin wrapper over canonical Rust `mcphee_typing::swipe` spacing, casing, and lookback helpers. */
 object SwipeTextHelper {
 
+    @Serializable
     data class FormattedInsertion(
         val committedWord: String,
         val fullText: String,
         val hadLeadingSpace: Boolean,
     )
 
-    private val NO_LEADING_SPACE_CHARS = hashSetOf(
-        '(', '[', '{', '\u201c', '\u2018',
-        '/', '-', '\u2014', '\u2013', '@', '#', '$',
-    )
-
-    /** The start of `o'clock`, `y'all` or `O'Brien`, which the next word completes. */
-    private val LONE_LETTER_APOSTROPHE = Regex("""(?<!\p{L})\p{L}'$""")
-
     fun needsLeadingSpace(textBeforeCursor: String): Boolean {
-        val last = textBeforeCursor.lastOrNull() ?: return false
-        return when {
-            last.isWhitespace() -> false
-            last == '\'' && LONE_LETTER_APOSTROPHE.containsMatchIn(textBeforeCursor) -> false
-            // A straight quote right after a word or its punctuation closes; anywhere else it opens.
-            last == '"' || last == '\'' -> needsLeadingSpace(textBeforeCursor.dropLast(1))
-            else -> last !in NO_LEADING_SPACE_CHARS
-        }
+        val res = McpheeNativeBridge.typingUtil(
+            "swipeNeedsLeadingSpace",
+            buildJsonObject { put("textBefore", JsonPrimitive(textBeforeCursor)) },
+        ) ?: return false
+        return res.jsonPrimitive.boolean
     }
 
-    fun applyShiftMode(word: String, shiftMode: ShiftMode): String = when (shiftMode) {
-        ShiftMode.CAPS_LOCK -> word.uppercase(Locale.US)
-        ShiftMode.SHIFTED -> withFirstCapital(word)
-        ShiftMode.OFF -> word
+    fun applyShiftMode(word: String, shiftMode: ShiftMode): String {
+        val res = McpheeNativeBridge.typingUtil(
+            "swipeApplyShiftMode",
+            buildJsonObject {
+                put("word", JsonPrimitive(word))
+                put("shiftMode", JsonPrimitive(shiftMode.name))
+            },
+        ) ?: return word
+        return res.jsonPrimitive.content
     }
 
     fun extractPreviousWord(textBeforeCursor: String): String? {
-        if (textBeforeCursor.isEmpty()) return null
-        if (textBeforeCursor[textBeforeCursor.length - 1] == '\n') return null
-        var end = textBeforeCursor.length - 1
-        while (end >= 0 && (textBeforeCursor[end] == ' ' || textBeforeCursor[end] == '\t')) {
-            end--
-        }
-        if (end < 0) return null
-        val tail = textBeforeCursor[end]
-        if (tail !in 'a'..'z' && tail !in 'A'..'Z') return null
-        var start = end
-        while (start > 0) {
-            val prev = textBeforeCursor[start - 1]
-            if (prev in 'a'..'z' || prev in 'A'..'Z') {
-                start--
-            } else {
-                break
-            }
-        }
-        return textBeforeCursor.substring(start, end + 1).lowercase(Locale.US)
+        val res = McpheeNativeBridge.typingUtil(
+            "swipeExtractPreviousWord",
+            buildJsonObject { put("textBefore", JsonPrimitive(textBeforeCursor)) },
+        )
+        return if (res == null || res is JsonNull) null else res.jsonPrimitive.content
     }
 
     fun formatSwipeInsertion(
@@ -65,14 +53,15 @@ object SwipeTextHelper {
         textBeforeCursor: String,
         shiftMode: ShiftMode,
     ): FormattedInsertion {
-        val cased = applyShiftMode(word, shiftMode)
-        val addSpace = needsLeadingSpace(textBeforeCursor)
-        val full = if (addSpace) " $cased" else cased
-        return FormattedInsertion(
-            committedWord = cased,
-            fullText = full,
-            hadLeadingSpace = addSpace,
-        )
+        val res = McpheeNativeBridge.typingUtil(
+            "swipeFormatInsertion",
+            buildJsonObject {
+                put("word", JsonPrimitive(word))
+                put("textBefore", JsonPrimitive(textBeforeCursor))
+                put("shiftMode", JsonPrimitive(shiftMode.name))
+            },
+        ) ?: throw IllegalStateException("MCPHEE_SWIPE_FORMAT_NULL")
+        return McpheeNativeBridge.json.decodeFromJsonElement(res)
     }
 
     fun buildAlternatives(
@@ -82,16 +71,23 @@ object SwipeTextHelper {
         maxAlternatives: Int = 4,
     ): List<String> {
         if (candidates.isEmpty() || maxAlternatives <= 0) return emptyList()
-        val out = ArrayList<String>(maxAlternatives)
-        val seen = HashSet<String>(maxAlternatives + 2)
-        seen.add(chosenWord.lowercase(Locale.US))
-        for (cand in candidates) {
-            val cased = applyShiftMode(cand.word, shiftMode)
-            if (seen.add(cased.lowercase(Locale.US))) {
-                out.add(cased)
-                if (out.size >= maxAlternatives) break
-            }
-        }
-        return out
+        val candsJson = JsonArray(
+            candidates.map { c ->
+                buildJsonObject {
+                    put("word", JsonPrimitive(c.word))
+                    put("score", JsonPrimitive(c.score))
+                }
+            },
+        )
+        val res = McpheeNativeBridge.typingUtil(
+            "swipeBuildAlternatives",
+            buildJsonObject {
+                put("candidates", candsJson)
+                put("chosenWord", JsonPrimitive(chosenWord))
+                put("shiftMode", JsonPrimitive(shiftMode.name))
+                put("maxAlternatives", JsonPrimitive(maxAlternatives))
+            },
+        ) ?: return emptyList()
+        return McpheeNativeBridge.json.decodeFromJsonElement(res)
     }
 }

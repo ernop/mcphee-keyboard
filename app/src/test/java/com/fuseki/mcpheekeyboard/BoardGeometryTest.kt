@@ -3,7 +3,6 @@ package com.fuseki.mcpheekeyboard
 import com.fuseki.mcpheekeyboard.board.BoardCells
 import com.fuseki.mcpheekeyboard.board.BoardGeometry
 import com.fuseki.mcpheekeyboard.board.FreeBoard
-import com.fuseki.mcpheekeyboard.suggest.TouchChances
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
@@ -108,25 +107,38 @@ class BoardGeometryTest {
     /** A press known only by its letter can have been anywhere on that key: its chances are the mean of those of all places on it. */
     @Test
     fun aPressOfUnknownPlaceCanBeAnywhereOnItsKey() {
-        val rule = TestLexiconAssets.meantWordRule
         for (board in TestBoards.all) {
             val geometry = BoardGeometry.of(board)
-            val touches = TouchChances(geometry, FloatArray(26) { geometry.keyX(it) }, FloatArray(26) { geometry.keyY(it) }, rule.spread, rule.strayPresses)
-            for (key in board.keys.filter { it.letters.isNotEmpty() }.take(6)) {
+            val sampledKeys = board.keys.filter { it.letters.isNotEmpty() }.take(6)
+            val keyPoints = sampledKeys.map { key ->
                 val shape = shapeOf(board, key.letters[0])
-                val sums = DoubleArray(26)
-                var points = 0
-                val at = FloatArray(26)
+                val pts = ArrayList<SwipePoint>(4096)
                 for (i in 0 until 120) for (j in 0 until 120) {
                     val x = shape.left + (shape.right - shape.left) * (i + 0.5f) / 120
                     val y = shape.top + (shape.bottom - shape.top) * (j + 0.5f) / 120
-                    if (!shape.contains(x, y)) continue
-                    touches.ofPoint(SwipePoint(x, y), at, 0)
-                    for (letter in 0 until 26) sums[letter] += exp(at[letter].toDouble())
-                    points++
+                    if (shape.contains(x, y)) pts.add(SwipePoint(x, y))
                 }
-                touches.ofKey(key.letters[0], at, 0)
-                for (letter in 0 until 26) assertEquals("${board.id} ${key.letters} ${'a' + letter}", ln(sums[letter] / points), at[letter].toDouble(), 0.05)
+                pts
+            }
+            val allPoints = keyPoints.flatten()
+            val eval = evalTouchChances(
+                board = geometry,
+                points = allPoints,
+                keys = sampledKeys.map { it.letters[0] },
+            )
+            var offset = 0
+            for ((kIdx, key) in sampledKeys.withIndex()) {
+                val count = keyPoints[kIdx].size
+                val sums = DoubleArray(26)
+                for (p in offset until offset + count) {
+                    val at = eval.points[p]
+                    for (letter in 0 until 26) sums[letter] += exp(at[letter].toDouble())
+                }
+                offset += count
+                val keyChances = eval.keys[kIdx]
+                for (letter in 0 until 26) {
+                    assertEquals("${board.id} ${key.letters} ${'a' + letter}", ln(sums[letter] / count), keyChances[letter].toDouble(), 0.05)
+                }
             }
         }
     }

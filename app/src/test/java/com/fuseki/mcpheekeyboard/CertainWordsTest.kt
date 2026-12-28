@@ -11,11 +11,8 @@ import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.suggest.WordReading
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
-import com.fuseki.mcpheekeyboard.swipe.ListedWords
-import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
-import com.fuseki.mcpheekeyboard.swipe.forEachIndexedWord
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -262,9 +259,9 @@ class CertainWordsTest {
         val exact = ArrayList<String>()
         val uncounted = ArrayList<String>()
         val listed = LexiconConstants.parseWordList(TestLexiconAssets.en30kText)
-        TestLexiconAssets.lexiconFilter.forEachIndexedWord(ListedWords(listed, SwipeBigramTable.parse("")), TestLexiconAssets.commonNames, 20, includeLongLower = true) {
-            lexicon += it.lower
-            if (it.exactOnly && isPlain(it.lower)) (if (it.rank <= listed.size) exact else uncounted) += it.lower
+        for (entry in lexiconIndexedWords()) {
+            lexicon += entry.lower
+            if (entry.exactOnly && isPlain(entry.lower)) (if (entry.rank <= listed.size) exact else uncounted) += entry.lower
         }
         assertTrue("${exact.size} and ${uncounted.size}", exact.size > 20 && uncounted.size > 1_000)
         for (word in exact + uncounted.filterIndexed { i, _ -> i % 10 == 0 }) assertFalse(word, isWeighed(word))

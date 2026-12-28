@@ -3,6 +3,11 @@ package com.fuseki.mcpheekeyboard.swipe
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -288,6 +293,24 @@ open class KeyGeometry(
 
     override fun hashCode(): Int =
         31 * (31 * (31 * positionsHashCode() + rowWidth.hashCode()) + spaceBelowX.contentHashCode()) + tapLetters.contentHashCode()
+
+    private val cachedSpecJson: JsonObject by lazy { buildGeometrySpecJson() }
+
+    internal fun toGeometrySpecJson(): JsonObject = cachedSpecJson
+
+    protected open fun buildGeometrySpecJson(): JsonObject = buildJsonObject {
+        put("keyX", JsonArray(keyX.map(::JsonPrimitive)))
+        put("keyY", JsonArray(keyY.map(::JsonPrimitive)))
+        put("mergedGroups", JsonArray(mergedGroups.map(::JsonPrimitive)))
+        put("maxLetterRowY", JsonPrimitive(maxLetterRowY))
+        put("rowWidth", JsonPrimitive(rowWidth))
+        put(
+            "spaceBelowX",
+            JsonArray(spaceBelowX.map { v -> if (v.isNaN()) JsonNull else JsonPrimitive(v) }),
+        )
+        put("tapLetters", JsonArray(tapLetters.map { JsonPrimitive(it.toString()) }))
+        put("keyWidth", JsonPrimitive(keyWidth))
+    }
 
     companion object {
         /** One thumb press's horizontal scatter, in key widths; narrower measured spreads count as this. */

@@ -6,12 +6,12 @@ import com.fuseki.mcpheekeyboard.knowledge.TypedLanguageImport
 import com.fuseki.mcpheekeyboard.suggest.Evidence
 import com.fuseki.mcpheekeyboard.suggest.KeptWords
 import com.fuseki.mcpheekeyboard.suggest.MeantWordRule
+import com.fuseki.mcpheekeyboard.suggest.ODDS_ESTIMATE_NAMES
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.RuleVerdict
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.suggest.TypingShadow
-import com.fuseki.mcpheekeyboard.suggest.WordOdds
 import com.fuseki.mcpheekeyboard.suggest.WordQuestion
 import com.fuseki.mcpheekeyboard.suggest.WordReading
 import com.fuseki.mcpheekeyboard.suggest.joinsLetter
@@ -235,7 +235,7 @@ class SpaceReplayTest {
                 answers.map { Json.encodeToString(it.apply { evidenceAt = evidence.add(readings, readingsAsRead) }) }
             }
         }
-        val columns = Json.encodeToString(Columns(Evidence.entries, WordOdds.ESTIMATES))
+        val columns = Json.encodeToString(Columns(Evidence.entries, ODDS_ESTIMATE_NAMES))
         File("$path.answers").writeText((listOf(columns) + lines.flatten()).joinToString("\n", postfix = "\n"))
     }
 

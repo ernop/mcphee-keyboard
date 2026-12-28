@@ -93,6 +93,7 @@ class McPheeEngine(
     private var nativeHandle: Long = 0L
 
     private var ownedHunspellHandles: List<Long> = emptyList()
+    private var ownedSharedAssetsHandle: Long = 0L
 
     @Volatile
     private var thesaurusLoaded: Boolean = false
@@ -151,47 +152,37 @@ class McPheeEngine(
             }
             var createdHandle = 0L
             var ownedHandles: List<Long> = emptyList()
+            var ownedShared = 0L
             lateinit var nativeStats: NativeStatsDto
             lateinit var checkerIds: List<String>
             val elapsed = measureTimeMillis {
                 coroutineScope {
-                    val specDef = async { McPheeSpec.load(assetLoader) }
                     val packagedDigestDef = async {
                         computeSpecDigest(
                             assetLoader.readBytes(McPheeSpec.ASSET_PATH),
                             assetLoader.readBytes(McPheeSpec.VOCABULARY_PATH),
                         )
                     }
-                    val dict2026Def = async {
+                    val sharedDef = async {
                         if (assetLoader is AndroidMcPheeAssetLoader) {
-                            SharedHunspellCache.loadShared(assetLoader).dict2026 to emptyList<Long>()
+                            Triple(SharedHunspellCache.loadShared(assetLoader), emptyList<Long>(), 0L)
                         } else {
-                            val d26 = SharedHunspellCache.parseCanonical(assetLoader).dict2026
-                            d26 to listOf(d26.nativeHandle)
+                            val loaded = SharedHunspellCache.parseCanonical(assetLoader)
+                            Triple(loaded, listOf(loaded.dict2026.nativeHandle), loaded.sharedAssetsHandle)
                         }
                     }
-                    val freqDef = async { assetLoader.readBytes("vendor/wordfreq/en-30k.txt") }
-                    val bigramDef = async { assetLoader.readBytes("vendor/wordfreq/en-bigrams.txt") }
                     val originsDef = async { assetLoader.readBytes("vendor/etymology/en-origins.txt") }
-                    val namesDef = async { assetLoader.readBytes("vendor/names/common-names-en.txt") }
                     val harperDef = async { HarperGrammarBridge.ensureLoaded() }
 
-                    specDef.await()
                     val packagedSpecDigest = packagedDigestDef.await()
-                    val (dict2026, owned) = dict2026Def.await()
-                    val freqBytes = freqDef.await()
-                    val bigramBytes = bigramDef.await()
+                    val (sharedAssets, ownedH, ownedS) = sharedDef.await()
                     val originsBytes = originsDef.await()
-                    val namesBytes = namesDef.await()
                     harperDef.await()
 
                     val handle = McpheeNativeBridge.createEngine()
                     try {
-                        McpheeNativeBridge.attachHunspell(handle, is2026 = true, dictHandle = dict2026.nativeHandle)
-                        McpheeNativeBridge.loadAsset(handle, "freq", freqBytes)
-                        McpheeNativeBridge.loadAsset(handle, "bigrams", bigramBytes)
+                        McpheeNativeBridge.engineAttachSharedAssets(handle, sharedAssets.sharedAssetsHandle)
                         McpheeNativeBridge.loadAsset(handle, "origins", originsBytes)
-                        McpheeNativeBridge.loadAsset(handle, "names", namesBytes)
 
                         val statsEl = McpheeNativeBridge.dispatch(handle, "stats")
                             ?: throw IllegalStateException("MCPHEE_STATS_NULL")
@@ -204,22 +195,26 @@ class McPheeEngine(
                         checkerIds = json.decodeFromJsonElement<List<CheckerCatalogDto>>(checkersEl).map { it.id }
                     } catch (t: Throwable) {
                         McpheeNativeBridge.destroyEngine(handle)
-                        owned.forEach(McpheeNativeBridge::destroyHunspell)
+                        if (ownedS > 0L) McpheeNativeBridge.destroySharedAssets(ownedS)
+                        ownedH.forEach(McpheeNativeBridge::destroyHunspell)
                         throw t
                     }
                     createdHandle = handle
-                    ownedHandles = owned
+                    ownedHandles = ownedH
+                    ownedShared = ownedS
                 }
             }
             val info = synchronized(stateLock) {
                 initInfo?.let { existing ->
                     McpheeNativeBridge.destroyEngine(createdHandle)
+                    if (ownedShared > 0L) McpheeNativeBridge.destroySharedAssets(ownedShared)
                     ownedHandles.forEach(McpheeNativeBridge::destroyHunspell)
                     return@synchronized existing
                 }
                 storageKey = customDictStorageKey
                 nativeHandle = createdHandle
                 ownedHunspellHandles = ownedHandles
+                ownedSharedAssetsHandle = ownedShared
                 loadPersistedListsLocked()
                 syncFullStateToRustLocked(defaultProfile)
                 initDurationMs = elapsed
@@ -759,11 +754,14 @@ class McPheeEngine(
     override fun close() {
         val handleToFree: Long
         val hunspellsToFree: List<Long>
+        val sharedToFree: Long
         synchronized(stateLock) {
             handleToFree = nativeHandle
             nativeHandle = 0L
             hunspellsToFree = ownedHunspellHandles
             ownedHunspellHandles = emptyList()
+            sharedToFree = ownedSharedAssetsHandle
+            ownedSharedAssetsHandle = 0L
             initInfo = null
             analyzeCache.clear()
             imeCache.clear()
@@ -772,6 +770,7 @@ class McPheeEngine(
             thesaurusLoaded = false
         }
         McpheeNativeBridge.destroyEngine(handleToFree)
+        if (sharedToFree > 0L) McpheeNativeBridge.destroySharedAssets(sharedToFree)
         hunspellsToFree.forEach(McpheeNativeBridge::destroyHunspell)
     }
 
@@ -855,7 +854,7 @@ class McPheeEngine(
     companion object {
         const val DEFAULT_STORAGE_KEY = "mcphee_keyboard_mcphee"
         val ENGINE_VERSION: String
-            get() = "${McPheeSpec.get().version}-rust"
+            get() = "${McPheeSpec.version}-rust"
 
         private const val MAX_ANALYZE_CACHE_ENTRIES = 12
         private const val MAX_IME_CACHE_ENTRIES = 6

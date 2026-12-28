@@ -1,14 +1,21 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.mcphee.McpheeNativeBridge
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
-import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import com.fuseki.mcpheekeyboard.swipe.SwipeCandidate
 import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -593,8 +600,6 @@ class SwipeDecoderTest {
 
     @Test
     fun filtersJunkTwoLetterCodesAndSupportsBigramBoost() {
-        assertTrue("Expected >95k clean bigrams, got ${bigramTable.size}", bigramTable.size > 95_000)
-
         val wantId = wordToId.getValue("want")
         val toId = wordToId.getValue("to")
         val thankId = wordToId.getValue("thank")
@@ -602,9 +607,27 @@ class SwipeDecoderTest {
         val aId = wordToId.getValue("a")
         val goodId = wordToId.getValue("good")
 
-        assertTrue("Expected positive half-bits for want->to", bigramTable.lookupHalfBits(wantId, toId) > 0)
-        assertTrue("Expected positive half-bits for thank->you", bigramTable.lookupHalfBits(thankId, youId) > 0)
-        assertTrue("Expected positive half-bits for a->good", bigramTable.lookupHalfBits(aId, goodId) > 0)
+        val stats = McpheeNativeBridge.typingUtil(
+            "bigramStats",
+            buildJsonObject {
+                put("bigramsText", JsonPrimitive(bigramsText))
+                put(
+                    "pairs",
+                    JsonArray(
+                        listOf(wantId to toId, thankId to youId, aId to goodId).map { (first, second) ->
+                            JsonArray(listOf(JsonPrimitive(first), JsonPrimitive(second)))
+                        },
+                    ),
+                )
+            },
+        )?.jsonObject ?: error("bigramStats returned null")
+        val bigramSize = stats.getValue("size").jsonPrimitive.int
+        val lookups = McpheeNativeBridge.json.decodeFromJsonElement<List<Int>>(stats.getValue("lookups"))
+
+        assertTrue("Expected >95k clean bigrams, got $bigramSize", bigramSize > 95_000)
+        assertTrue("Expected positive half-bits for want->to", lookups[0] > 0)
+        assertTrue("Expected positive half-bits for thank->you", lookups[1] > 0)
+        assertTrue("Expected positive half-bits for a->good", lookups[2] > 0)
 
         for (target in listOf("all", "see", "the")) {
             val pts = simulateHumanSwipe(target, 0.10f, 0.15f, 0f, 0f, seed = 7L)
@@ -851,7 +874,6 @@ class SwipeDecoderTest {
         private lateinit var en30kText: String
         private lateinit var bigramsText: String
         private lateinit var wordToId: Map<String, Int>
-        private lateinit var bigramTable: SwipeBigramTable
         private lateinit var decoder: SwipeDecoder
         private var initMs: Long = 0L
 
@@ -871,7 +893,6 @@ class SwipeDecoderTest {
                 }
             }
             wordToId = map
-            bigramTable = SwipeBigramTable.parse(bigramsText)
 
             val nanos = ComputingTime.nanosOf {
                 decoder = SwipeDecoder.fromAssets(en30kText, bigramsText, filter)

@@ -13,7 +13,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
-/// Deterministic SHA-256 marker over `mcphee-jni/` + `mcphee/core/` + `mcphee/spec/`.
+mod typing_jni;
+
+/// Deterministic SHA-256 marker over `mcphee-jni/` + `mcphee/core/` + `mcphee/typing/` + `mcphee/spec/`.
 /// Embedded in the `.so` binary so `HarperLibraryTest` verifies both host x86_64 and
 /// Android arm64-v8a libraries match the exact checked-in Rust and spec sources.
 #[no_mangle]
@@ -59,7 +61,7 @@ fn remove_engine(handle: jlong) {
     drop(removed);
 }
 
-fn get_engine(handle: jlong) -> Result<Arc<RwLock<McPheeEngine>>, String> {
+pub(crate) fn get_engine(handle: jlong) -> Result<Arc<RwLock<McPheeEngine>>, String> {
     if handle <= 0 {
         return Err(format!("MCPHEE_JNI_INVALID_HANDLE: non-positive engine handle {handle}"));
     }
@@ -94,7 +96,7 @@ fn remove_hunspell(handle: jlong) {
     drop(removed);
 }
 
-fn get_hunspell(handle: jlong) -> Result<Arc<HunspellDict>, String> {
+pub(crate) fn get_hunspell(handle: jlong) -> Result<Arc<HunspellDict>, String> {
     if handle <= 0 {
         return Err(format!("MCPHEE_JNI_INVALID_HANDLE: non-positive hunspell handle {handle}"));
     }
@@ -125,7 +127,7 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
 
 /// Guards every JNI export against Rust panics crossing the FFI boundary and enforces
 /// JNI's pending-exception contract (never making JNI calls while an exception is pending).
-fn ffi_guard<'local, T, F>(env: &mut JNIEnv<'local>, default_val: T, f: F) -> T
+pub(crate) fn ffi_guard<'local, T, F>(env: &mut JNIEnv<'local>, default_val: T, f: F) -> T
 where
     F: FnOnce(&mut JNIEnv<'local>) -> Result<T, String>,
 {
@@ -146,7 +148,7 @@ where
     }
 }
 
-fn new_jstring(env: &mut JNIEnv, s: &str) -> Result<jstring, String> {
+pub(crate) fn new_jstring(env: &mut JNIEnv, s: &str) -> Result<jstring, String> {
     if matches!(env.exception_check(), Ok(true)) {
         return Err("MCPHEE_JNI_PENDING_EXCEPTION".into());
     }
@@ -155,7 +157,7 @@ fn new_jstring(env: &mut JNIEnv, s: &str) -> Result<jstring, String> {
         .map_err(|e| format!("MCPHEE_JNI_ALLOC_ERROR: new_string failed: {e}"))
 }
 
-fn read_jstring(env: &mut JNIEnv, input: JString) -> Result<String, String> {
+pub(crate) fn read_jstring(env: &mut JNIEnv, input: JString) -> Result<String, String> {
     if input.is_null() {
         return Err("MCPHEE_JNI_BAD_ARG: null string".into());
     }
@@ -164,7 +166,7 @@ fn read_jstring(env: &mut JNIEnv, input: JString) -> Result<String, String> {
         .map_err(|e| format!("MCPHEE_JNI_BAD_ARG: get_string failed: {e}"))
 }
 
-fn read_jbytes(env: &JNIEnv, arr: JByteArray) -> Result<Vec<u8>, String> {
+pub(crate) fn read_jbytes(env: &JNIEnv, arr: JByteArray) -> Result<Vec<u8>, String> {
     if arr.is_null() {
         return Err("MCPHEE_JNI_BAD_ARG: null byte array".into());
     }
@@ -172,7 +174,7 @@ fn read_jbytes(env: &JNIEnv, arr: JByteArray) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("MCPHEE_JNI_BAD_ARG: convert_byte_array failed: {e}"))
 }
 
-fn err_json(msg: &str) -> String {
+pub(crate) fn err_json(msg: &str) -> String {
     serde_json::json!({ "ok": false, "error": msg }).to_string()
 }
 

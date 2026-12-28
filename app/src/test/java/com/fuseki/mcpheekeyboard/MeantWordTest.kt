@@ -2,20 +2,16 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.suggest.Evidence
 import com.fuseki.mcpheekeyboard.suggest.MeantWordRule
+import com.fuseki.mcpheekeyboard.suggest.ODDS_ESTIMATE_NAMES
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.RuleVerdict
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
-import com.fuseki.mcpheekeyboard.suggest.TouchChances
-import com.fuseki.mcpheekeyboard.suggest.WordOdds
 import com.fuseki.mcpheekeyboard.suggest.WordReading
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
-import com.fuseki.mcpheekeyboard.swipe.ListedWords
-import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
-import com.fuseki.mcpheekeyboard.swipe.forEachIndexedWord
 import com.fuseki.mcpheekeyboard.ui.Aim
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
@@ -95,19 +91,23 @@ class MeantWordTest {
         val chances = listOf(tap, moved).map { local ->
             // From where the user presses each key.
             val middles = ('a'..'z').map(local::calibratedKeyCenterForTest)
-            val touches = TouchChances(classic, FloatArray(26) { middles[it].x }, FloatArray(26) { middles[it].y }, rule.spread, rule.strayPresses)
+            val eval = evalTouchChances(
+                board = classic,
+                points = pressed.map { checkNotNull(it.point) },
+                aims = middles,
+            )
             fun chance(word: String) = word.indices.sumOf { i ->
-                FloatArray(26).also { touches.ofPoint(checkNotNull(pressed[i].point), it, 0) }[word[i] - 'a'].toDouble()
+                eval.points[i][word[i] - 'a'].toDouble()
             }.toFloat()
             val found = weighed("wprld", presses = pressed, tap = local)
             for (word in listOf("wprld", "world")) assertEquals(word, chance(word), found.getValue(word)[Evidence.TOUCH], 1e-3f)
             chance("world") - chance("wprld")
         }
         assertTrue("this press is likelier an o where that key is pressed to the right: $chances", chances[1] > chances[0] + 0.5f)
-        val touches = touchesOn(classic)
+        val keyEval = evalTouchChances(board = classic, keys = "wprld".toList())
         // Without places the mean chance of the keys typed takes their part.
         val unknown = weighed("wprld", presses = emptyList())
-        fun onKeys(word: String) = word.indices.sumOf { FloatArray(26).also { of -> touches.ofKey("wprld"[it], of, 0) }[word[it] - 'a'].toDouble() }.toFloat()
+        fun onKeys(word: String) = word.indices.sumOf { keyEval.keys[it][word[it] - 'a'].toDouble() }.toFloat()
         for (word in listOf("wprld", "world")) assertEquals(word, onKeys(word), unknown.getValue(word)[Evidence.TOUCH], 1e-3f)
     }
 
@@ -154,7 +154,7 @@ class MeantWordTest {
 
     @Test
     fun aContractionHasThePairsOfTheTwoWordsItIsShortFor() {
-        fun pairs(word: String, before: String) = tap.oddsEstimates(word, before)[WordOdds.ESTIMATES.indexOf("general pair of words")]
+        fun pairs(word: String, before: String) = tap.oddsEstimates(word, before)[ODDS_ESTIMATE_NAMES.indexOf("general pair of words")]
         assertTrue("as `I do`", pairs("don't", "I") > 0.001f)
         assertTrue("as `because we`", pairs("we're", "because") > 0.001f)
         assertTrue("as `are not`", pairs("not", "we're") > 0.01f)
@@ -231,7 +231,7 @@ class MeantWordTest {
         val near = weighed("lantern").keys.filter { ' ' !in it }.groupBy { it.length }
         for ((letters, places) in listOf(6 to listOf(15, 6), 7 to listOf(30, 12), 8 to listOf(15, 6))) {
             val found = listOf("general word", "known word").map { kind ->
-                near.getValue(letters).count { tap.oddsEstimates(it.lowercase(), "")[WordOdds.ESTIMATES.indexOf(kind)] > 0f }
+                near.getValue(letters).count { tap.oddsEstimates(it.lowercase(), "")[ODDS_ESTIMATE_NAMES.indexOf(kind)] > 0f }
             }
             assertTrue("$letters letters: $found", found.zip(places).all { (count, least) -> count >= least })
         }
@@ -240,15 +240,15 @@ class MeantWordTest {
     /** Each word of the lexicon has one of two estimates, and a string of the web list the third. */
     @Test
     fun whatIsKnownOfAWordThatStandsAlone() {
-        val names = listOf("general word", "known word", "word of the web list").map(WordOdds.ESTIMATES::indexOf)
+        val names = listOf("general word", "known word", "word of the web list").map(ODDS_ESTIMATE_NAMES::indexOf)
         fun estimates(word: String) = tap.oddsEstimates(word, "").let { all -> names.map { all[it] } }
         val lexicon = HashSet<String>()
         val counted = ArrayList<String>()
         val uncounted = ArrayList<String>()
         val listed = LexiconConstants.parseWordList(TestLexiconAssets.en30kText)
-        TestLexiconAssets.lexiconFilter.forEachIndexedWord(ListedWords(listed, SwipeBigramTable.parse("")), TestLexiconAssets.commonNames, 20, includeLongLower = true) {
-            lexicon += it.lower
-            if (!it.ambiguous) (if (it.rank <= listed.size) counted else uncounted) += it.lower
+        for (entry in lexiconIndexedWords()) {
+            lexicon += entry.lower
+            if (!entry.ambiguous) (if (entry.rank <= listed.size) counted else uncounted) += entry.lower
         }
         assertTrue("${counted.size} and ${uncounted.size}", counted.size > 20_000 && uncounted.size > 60_000)
         for (word in counted) assertTrue(word, estimates(word).let { it[0] > 0f && it[1] == 0f && it[2] == 0f })
@@ -256,12 +256,16 @@ class MeantWordTest {
         assertEquals("one of them all", uncounted.size.toDouble(), 1.0 / share, uncounted.size / 100.0)
         for (word in uncounted) assertEquals(word, listOf(0f, share, 0f), estimates(word))
 
-        val filter = TestLexiconAssets.lexiconFilter
+        val dict = TestLexiconAssets.dict2026Hunspell
         val (web, others) = LexiconConstants.parseWordList(TestLexiconAssets.webListText)
-            .partition { it !in lexicon && !filter.isNoSuggest(it) && it.length >= 4 && it !in LexiconConstants.WEB_TYPO_TOKENS }
+            .partition { it !in lexicon && !dict.isNoSuggestLower(it) && it.length >= 4 && it !in LexiconConstants.WEB_TYPO_TOKENS }
         for (word in web) assertEquals(word, listOf(0f, 0f, 1f / web.size), estimates(word))
-        assertTrue("known typos, short pieces, and what a dictionary has", "definately" in others && others.any { it.length == 3 } && others.any(filter::isNoSuggest))
+        assertTrue("known typos, short pieces, and what a dictionary has", "definately" in others && others.any { it.length == 3 } && others.any(dict::isNoSuggestLower))
         for (word in others) assertEquals(word, 0f, estimates(word)[2], 0f)
+
+        val generalStats = tap.generalKnownStatsForTest()
+        assertTrue("expected >10k general known words, got ${generalStats.count}", generalStats.count > 10_000)
+        assertEquals("every general known word is verified", emptyList<String>(), generalStats.unverified)
     }
 
     /** A string that only the web list has stands a little more readily; it takes the place of nothing. */
@@ -278,7 +282,7 @@ class MeantWordTest {
             assertTrue("$typed: $words", "timeframe" !in words && "wikimedia" !in words)
         }
         // One that the user wrote is a word of his own, and has for other letters no more odds than that gives it.
-        val webWord = WordOdds.ESTIMATES.indexOf("word of the web list")
+        val webWord = ODDS_ESTIMATE_NAMES.indexOf("word of the web list")
         for (list in listOf(TestLexiconAssets.webListText, "")) {
             val local = engine(webListText = list)
             local.updatePersonalModel(PersonalTypingModel.Builder(local::isVerifiedWord).apply { addOrdinaryText(); addThreeUses("timeframe") }.build())

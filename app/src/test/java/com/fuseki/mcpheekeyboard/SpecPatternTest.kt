@@ -2,42 +2,30 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertThrows
 import org.junit.Test
 
-/** The spec's patterns are written for JavaScript, and the phone matches what they match there. */
+/** The spec's patterns are written for JavaScript, and the Rust engine matches what they match there. */
 class SpecPatternTest {
-    private val exclusions = McPheeSpec.get().coreExclusionRegex
+    private fun firstExcluded(text: String): String? =
+        McPheeSpec.coreExclusionSpans(text).firstOrNull()?.let { (start, end) -> text.substring(start, end) }
 
     @Test
     fun aLinkEndsAtEachCharacterJavaScriptCallsASpace() {
         for (space in listOf(' ', '\t', '\u000b', ' ', ' ', ' ', '　', '﻿')) {
-            assertEquals("U+%04X".format(space.code), "https://x.example/a", exclusions.find("see https://x.example/a${space}now")?.value)
+            assertEquals("U+%04X".format(space.code), "https://x.example/a", firstExcluded("see https://x.example/a${space}now"))
         }
         // Spaces to some engines, not to JavaScript.
         for (other in listOf('\u001c', '\u0085', '​')) {
-            assertEquals("U+%04X".format(other.code), "https://x.example/a${other}now", exclusions.find("see https://x.example/a${other}now")?.value)
+            assertEquals("U+%04X".format(other.code), "https://x.example/a${other}now", firstExcluded("see https://x.example/a${other}now"))
         }
     }
 
     @Test
     fun anAsciiLetterMatchesItsTwoCasesAndNoOtherLetter() {
-        assertEquals("HTTPS://X.example/a", exclusions.find("see HTTPS://X.example/a now")?.value)
-        assertEquals("a@b.Co", exclusions.find("mail a@b.Co ok")?.value)
+        assertEquals("HTTPS://X.example/a", firstExcluded("see HTTPS://X.example/a now"))
+        assertEquals("a@b.Co", firstExcluded("mail a@b.Co ok"))
         // Letters other engines fold to s and k when ignoring case; JavaScript does not.
-        assertEquals(null, exclusions.find("see http\u017f://x.example/a now")?.value)
-        assertEquals(null, exclusions.find("mail a@b.\u212ao ok")?.value)
-    }
-
-    @Test
-    fun aPatternIsSpelledOutOrFails() {
-        val ws = McPheeSpec.JS_WHITESPACE
-        assertEquals("[^$ws<>()]", McPheeSpec.jsPattern("[^\\s<>()]"))
-        assertEquals("[aA][$ws][bB]", McPheeSpec.jsPattern("a\\sb"))
-        assertEquals("[A-Za-z0-9.-]", McPheeSpec.jsPattern("[A-Z0-9.-]"))
-        assertEquals("\\u000b\\.", McPheeSpec.jsPattern("\\v\\."))
-        for (pattern in listOf("[@#][\\w']+", "\\d", "[0-z]", "\u00e9", "(?<n>a)", "(?i)a")) {
-            assertThrows(pattern, IllegalStateException::class.java) { McPheeSpec.jsPattern(pattern) }
-        }
+        assertEquals(null, firstExcluded("see http\u017f://x.example/a now"))
+        assertEquals(null, firstExcluded("mail a@b.\u212ao ok"))
     }
 }

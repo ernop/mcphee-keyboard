@@ -8,7 +8,7 @@ import android.speech.RecognitionPart
 import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.annotation.RequiresApi
-import com.fuseki.mcpheekeyboard.suggest.placesIn
+import com.fuseki.mcpheekeyboard.mcphee.McpheeNativeBridge
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
 
 /**
@@ -63,8 +63,8 @@ internal fun heardSpeech(texts: List<String>, parts: List<HeardPart>, stretches:
         }
     }
     val words = WritingArchiveHelper.wordsOf(text).map(::bareWord)
-    val fromTheStart = placesIn(words, given.map { it.first })
-    val fromTheEnd = placesIn(words.asReversed(), given.map { it.first }.asReversed())
+    val fromTheStart = McpheeNativeBridge.placesIn(words, given.map { it.first })
+    val fromTheEnd = McpheeNativeBridge.placesIn(words.asReversed(), given.map { it.first }.asReversed())
     return HeardSpeech(
         text = text.trim(),
         words = words.indices.map { i ->

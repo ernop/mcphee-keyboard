@@ -2,20 +2,26 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.mcphee.HunspellDictionary
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAssetLoader
+import com.fuseki.mcpheekeyboard.mcphee.McpheeNativeBridge
+import com.fuseki.mcpheekeyboard.mcphee.SharedHunspellCache
 import com.fuseki.mcpheekeyboard.suggest.Evidence
 import com.fuseki.mcpheekeyboard.suggest.MeantWordRule
 import com.fuseki.mcpheekeyboard.suggest.OneLetterWords
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
-import com.fuseki.mcpheekeyboard.suggest.TouchChances
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.swipe.LexiconFilter
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import java.nio.file.Files
 import java.nio.file.Path
@@ -78,6 +84,39 @@ internal object TestLexiconAssets {
     val lexiconFilter: LexiconFilter by lazy {
         LexiconFilter.fromHunspell(dict2026Hunspell)
     }
+
+    val sharedAssets: SharedHunspellCache.LoadedDict by lazy {
+        runBlocking { SharedHunspellCache.parseCanonical(loader) }
+    }
+}
+
+@Serializable
+internal data class IndexedWordInfo(
+    val lower: String,
+    val display: String,
+    val rank: Int,
+    val exactOnly: Boolean,
+    val ambiguous: Boolean,
+)
+
+internal fun lexiconIndexedWords(
+    filter: LexiconFilter = TestLexiconAssets.lexiconFilter,
+    en30kText: String = TestLexiconAssets.en30kText,
+    commonNamesText: String = TestLexiconAssets.commonNamesText,
+    maxLen: Int = 20,
+    includeLongLower: Boolean = true,
+): List<IndexedWordInfo> {
+    val res = McpheeNativeBridge.typingUtil(
+        "lexiconIndexedWords",
+        buildJsonObject {
+            put("hunspellHandle", JsonPrimitive(filter.hunspellHandle))
+            put("en30kText", JsonPrimitive(en30kText))
+            put("commonNamesText", JsonPrimitive(commonNamesText))
+            put("maxLen", JsonPrimitive(maxLen))
+            put("includeLongLower", JsonPrimitive(includeLongLower))
+        },
+    ) ?: error("lexiconIndexedWords returned null")
+    return McpheeNativeBridge.json.decodeFromJsonElement(res)
 }
 
 /** The app's rule with another [lead], and with other weights where [weight] gives one. */
@@ -93,9 +132,48 @@ internal fun ruleWith(lead: Float = TestLexiconAssets.meantWordRule.lead, weight
     return MeantWordRule.parse(JsonObject(file + mapOf("lead" to JsonPrimitive(lead), "weights" to JsonObject(weights))).toString())
 }
 
-/** Where fingers land on [board] by the app's rule when each key is pressed round its middle. */
-internal fun touchesOn(board: KeyGeometry, strayPresses: Float = TestLexiconAssets.meantWordRule.strayPresses) =
-    TouchChances(board, FloatArray(26) { board.keyX(it) }, FloatArray(26) { board.keyY(it) }, TestLexiconAssets.meantWordRule.spread, strayPresses)
+internal data class TouchChancesEvalResult(
+    val points: List<FloatArray>,
+    val keys: List<FloatArray>,
+)
+
+/** Evaluates Rust `TouchChances` at [points] and [keys] for [board] and optional calibrated [aims]. */
+internal fun evalTouchChances(
+    board: KeyGeometry,
+    points: List<SwipePoint> = emptyList(),
+    keys: List<Char> = emptyList(),
+    aims: List<SwipePoint>? = null,
+    strayPresses: Float = TestLexiconAssets.meantWordRule.strayPresses,
+): TouchChancesEvalResult {
+    val spread = TestLexiconAssets.meantWordRule.spread
+    val args = buildJsonObject {
+        put("geomSpec", board.toGeometrySpecJson())
+        put("spreadX", JsonPrimitive(spread.x))
+        put("spreadY", JsonPrimitive(spread.y))
+        put("strayPresses", JsonPrimitive(strayPresses))
+        if (aims != null) {
+            put("aimX", JsonArray(aims.map { JsonPrimitive(it.x) }))
+            put("aimY", JsonArray(aims.map { JsonPrimitive(it.y) }))
+        }
+        put(
+            "points",
+            JsonArray(
+                points.map { pt ->
+                    buildJsonObject {
+                        put("x", JsonPrimitive(pt.x))
+                        put("y", JsonPrimitive(pt.y))
+                    }
+                },
+            ),
+        )
+        put("keys", JsonArray(keys.map { JsonPrimitive(it.toString()) }))
+    }
+    val res = McpheeNativeBridge.typingUtil("touchChancesEval", args)?.jsonObject
+        ?: error("touchChancesEval returned null")
+    val ptRows = McpheeNativeBridge.json.decodeFromJsonElement<List<List<Float>>>(res.getValue("points")).map { it.toFloatArray() }
+    val keyRows = McpheeNativeBridge.json.decodeFromJsonElement<List<List<Float>>>(res.getValue("keys")).map { it.toFloatArray() }
+    return TouchChancesEvalResult(ptRows, keyRows)
+}
 
 /** [word] typed on [board]: a tap in the middle of the key for each letter, or a pick from its popup for those at [picked]. */
 internal fun typedOn(board: KeyGeometry, word: String, picked: Set<Int> = emptySet()): List<TapStreamBuffer.Entry> {

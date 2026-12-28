@@ -7,6 +7,10 @@ import com.fuseki.mcpheekeyboard.ui.Aim
 import com.fuseki.mcpheekeyboard.ui.KeyCell
 import com.fuseki.mcpheekeyboard.ui.KeyCell.Point
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlin.math.ceil
 
 /**
@@ -68,6 +72,55 @@ class BoardGeometry private constructor(
     override fun equals(other: Any?): Boolean = this === other || (other is BoardGeometry && board.geometryId == other.board.geometryId)
 
     override fun hashCode(): Int = board.geometryId.hashCode()
+
+    override fun buildGeometrySpecJson(): JsonObject {
+        val base = super.buildGeometrySpecJson()
+        return buildJsonObject {
+            for ((k, v) in base) put(k, v)
+            put("spaceNeighbors", JsonPrimitive(spaceNeighbors))
+            put("lettersArea", JsonPrimitive(lettersArea))
+            put(
+                "rooms",
+                JsonArray(
+                    (0 until 26).map { i ->
+                        val room = roomOf(i)
+                        buildJsonObject {
+                            put(
+                                "strips",
+                                JsonArray(
+                                    room.strips.map { s ->
+                                        buildJsonObject {
+                                            put("left", JsonPrimitive(s.left))
+                                            put("top", JsonPrimitive(s.top))
+                                            put("right", JsonPrimitive(s.right))
+                                            put("bottom", JsonPrimitive(s.bottom))
+                                        }
+                                    },
+                                ),
+                            )
+                            put("area", JsonPrimitive(room.area))
+                        }
+                    },
+                ),
+            )
+            put(
+                "spacePolygonsInSpreads",
+                JsonArray(
+                    spaces.map { cell ->
+                        JsonArray(
+                            cell.shape.map { p ->
+                                buildJsonObject {
+                                    put("x", JsonPrimitive(p.x))
+                                    put("y", JsonPrimitive(p.y))
+                                }
+                            },
+                        )
+                    },
+                ),
+            )
+            put("geometryId", JsonPrimitive(board.geometryId))
+        }
+    }
 
     companion object {
         /** So wide is every free board, whatever is on it, so that a recorded press can be read with the file alone. */

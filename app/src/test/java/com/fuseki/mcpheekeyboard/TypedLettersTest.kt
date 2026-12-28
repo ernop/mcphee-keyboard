@@ -1,14 +1,21 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.mcphee.McpheeNativeBridge
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
-import com.fuseki.mcpheekeyboard.suggest.TypedLetters
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -67,11 +74,49 @@ class TypedLettersTest {
         }
     }
 
+    private class TypedLettersCheck(
+        private val word: String,
+        private val presses: List<TapStreamBuffer.Entry>,
+        private val geometry: KeyGeometry,
+        private val lettersFollow: Boolean,
+    ) {
+        private val base = query()
+
+        private fun query(readsWord: String? = null, keepsChosenWord: String? = null, completion: Boolean = false) =
+            McpheeNativeBridge.typingUtil(
+                "typedLettersCheck",
+                buildJsonObject {
+                    put("word", JsonPrimitive(word))
+                    put("presses", TapWordSuggester.pressesToJson(presses))
+                    put("geomSpec", geometry.toGeometrySpecJson())
+                    put("lettersFollow", JsonPrimitive(lettersFollow))
+                    if (readsWord != null) put("readsWord", JsonPrimitive(readsWord))
+                    if (keepsChosenWord != null) {
+                        put("keepsChosenWord", JsonPrimitive(keepsChosenWord))
+                        put("completion", JsonPrimitive(completion))
+                    }
+                },
+            )?.jsonObject ?: error("typedLettersCheck returned null")
+
+        val hasOpen: Boolean get() = base.getValue("hasOpen").jsonPrimitive.boolean
+        val isSpelledOut: Boolean get() = base.getValue("isSpelledOut").jsonPrimitive.boolean
+
+        fun reads(candidate: String, typed: String): Boolean {
+            require(typed == word)
+            return query(readsWord = candidate).getValue("reads").jsonPrimitive.boolean
+        }
+
+        fun keepsChosen(candidate: String, typed: String, completion: Boolean): Boolean {
+            require(typed == word)
+            return query(keepsChosenWord = candidate, completion = completion).getValue("keepsChosen").jsonPrimitive.boolean
+        }
+    }
+
     @Test
     fun aWordIsOpenChosenOrTypedLetterByLetter() {
-        fun letters(word: String, picked: Set<Int> = emptySet(), geometry: KeyGeometry = astra): TypedLetters {
+        fun letters(word: String, picked: Set<Int> = emptySet(), geometry: KeyGeometry = astra): TypedLettersCheck {
             val presses = type(word, geometry, picked)
-            return TypedLetters.of(presses.text(), presses, geometry, lettersFollow = false)
+            return TypedLettersCheck(presses.text(), presses, geometry, lettersFollow = false)
         }
         assertTrue(letters("hey").hasOpen)
         assertFalse(letters("hey").isSpelledOut)
@@ -87,7 +132,7 @@ class TypedLettersTest {
 
     @Test
     fun lettersWithoutAKnownPressAreOpenUnlessOneCannotComeFromATap() {
-        fun letters(word: String, presses: List<TapStreamBuffer.Entry>, lettersFollow: Boolean = false) = TypedLetters.of(word, presses, astra, lettersFollow)
+        fun letters(word: String, presses: List<TapStreamBuffer.Entry>, lettersFollow: Boolean = false) = TypedLettersCheck(word, presses, astra, lettersFollow)
         fun open(word: String, presses: List<TapStreamBuffer.Entry> = emptyList()) = letters(word, presses).hasOpen
         assertTrue("tap letters alone", open("heh"))
         assertFalse("y is never typed by a tap, so the word was put there", open("hey"))
@@ -111,9 +156,9 @@ class TypedLettersTest {
                 "ho".forEach { recordChar(it, SwipePoint(1f, 1f), isOnlyLetter = isOnlyLetter) }
                 forgetPlaces()
             }
-            assertEquals(open, TypedLetters.of("ho", typed.pressesOf("ho"), astra, lettersFollow).hasOpen)
+            assertEquals(open, TypedLettersCheck("ho", typed.pressesOf("ho"), astra, lettersFollow).hasOpen)
             typed.recordChar('a', SwipePoint(2f, 2f))
-            val behind = TypedLetters.of("hoa", typed.pressesOf("hoa"), astra, lettersFollow)
+            val behind = TypedLettersCheck("hoa", typed.pressesOf("hoa"), astra, lettersFollow)
             assertEquals(listOf(true, open), listOf("hoz", "yoa").map { behind.reads(it, "hoa") })
         }
     }
@@ -121,7 +166,7 @@ class TypedLettersTest {
     @Test
     fun chosenLettersStayInPlaceForSameLengthAndCompletionsAndInOrderOtherwise() {
         val presses = type("hear", picked = setOf(0, 2)) // h* e a* e
-        val typed = TypedLetters.of(presses.text(), presses, astra, lettersFollow = false)
+        val typed = TypedLettersCheck(presses.text(), presses, astra, lettersFollow = false)
         assertTrue(typed.keepsChosen("hear", presses.text(), completion = false))
         assertFalse("year", typed.keepsChosen("year", presses.text(), completion = false))
         assertTrue(typed.keepsChosen("heartily", presses.text(), completion = true))
@@ -362,10 +407,23 @@ class TypedLettersTest {
         for (design in PrefsStore.QwertyDesign.entries) {
             val geometry = KeyboardLayout.computeKeyGeometry(design)
             val tapped = tappedLetters(geometry)
+            val texts = ArrayList<String>(words.size * 2)
             for (word in words) {
-                for (text in listOf(word, word.map(geometry::tapLetterOf).joinToString(""))) {
-                    assertEquals("$text on ${design.id}", TypedLetters.of(text, emptyList(), geometry, lettersFollow = false).hasOpen, tapped.mayBeOnlyKeys(text))
-                }
+                texts.add(word)
+                texts.add(word.map(geometry::tapLetterOf).joinToString(""))
+            }
+            val raw = McpheeNativeBridge.typingUtil(
+                "typedLettersCheck",
+                buildJsonObject {
+                    put("geomSpec", geometry.toGeometrySpecJson())
+                    put("lettersFollow", JsonPrimitive(false))
+                    put("words", JsonArray(texts.map(::JsonPrimitive)))
+                },
+            )?.jsonObject ?: error("typedLettersCheck batch returned null")
+            val hasOpen = McpheeNativeBridge.json.decodeFromJsonElement<List<Boolean>>(raw.getValue("hasOpen"))
+            assertEquals(texts.size, hasOpen.size)
+            for (i in texts.indices) {
+                assertEquals("${texts[i]} on ${design.id}", hasOpen[i], tapped.mayBeOnlyKeys(texts[i]))
             }
         }
     }

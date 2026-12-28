@@ -116,7 +116,7 @@ class TypedApostropheTest {
             for (word in listOf("bigger", "moon", "moons", "suit", "suits")) {
                 val presses = type(word, board)
                 val typed = presses.typed()
-                if (!TestLexiconAssets.lexiconFilter.isNoSuggest(typed)) continue
+                if (!TestLexiconAssets.dict2026Hunspell.isNoSuggestLower(typed)) continue
                 found++
                 val row = tap.suggest(typed, presses = presses)
                 assertEquals("$design", listOf(word to true, null), listOf(row.first().let { it.word to it.autoCommit }, row.find { it.word == typed }))

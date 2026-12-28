@@ -1,12 +1,14 @@
 package com.fuseki.mcpheekeyboard
 
-import com.fuseki.mcpheekeyboard.suggest.placesIn
+import com.fuseki.mcpheekeyboard.mcphee.McpheeNativeBridge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
 
 class WordAlignmentTest {
+
+    private fun placesIn(from: List<String>, to: List<String>): IntArray = McpheeNativeBridge.placesIn(from, to)
 
     private fun places(from: String, to: String): List<Int> = placesIn(from.words(), to.words()).toList()
 

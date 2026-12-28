@@ -2946,11 +2946,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcphee-typing"
+version = "4.0.0"
+dependencies = [
+ "mcphee-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mcphee_jni"
 version = "4.0.0"
 dependencies = [
  "jni",
  "mcphee-core",
+ "mcphee-typing",
  "serde",
  "serde_json",
 ]

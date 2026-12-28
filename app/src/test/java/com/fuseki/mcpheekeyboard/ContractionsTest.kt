@@ -1,14 +1,12 @@
 package com.fuseki.mcpheekeyboard
 
-import com.fuseki.mcpheekeyboard.suggest.OneLetterWords
+import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.suggest.WordDecision
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
-import com.fuseki.mcpheekeyboard.swipe.ListedWords
-import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -115,7 +113,7 @@ class ContractionsTest {
     /** Whichever of the two will stand there, the other is one tap away, and takes the place of the least likely word. */
     @Test
     fun theRowHasTheContractionAndTheWordOfItsLetters() {
-        val contractions = LexiconConstants.CONTRACTIONS.map { it.lower }
+        val contractions = McPheeSpec.vocab.contractions.map { it.lower }
         val plain = LexiconConstants.parseWordList(TestLexiconAssets.en30kText).toSet()
         for (board in boards) {
             var both = 0
@@ -230,9 +228,11 @@ class ContractionsTest {
     @Test
     fun theNextWordsAreWords() {
         val words = listOf("i", "do", "not", "helpsearchmemberscalendar", "know", "am")
-        val local = TapWordSuggester.fromParsed(
-            ListedWords(words, SwipeBigramTable.parse("0 3:1 1:3 5:5\n1 2:2\n2 4:3 3:1\n")), TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule,
-            webList = emptyList(), OneLetterWords.parse(""),
+        val local = TapWordSuggester.fromAssets(
+            en30kText = words.joinToString("\n"),
+            bigramsText = "0 3:1 1:3 5:5\n1 2:2\n2 4:3 3:1\n",
+            lexiconFilter = TestLexiconAssets.lexiconFilter,
+            rule = TestLexiconAssets.meantWordRule,
         )
         assertEquals(setOf("do", "don't", "am"), local.predictNextWords("I", 4).toSet())
         for (before in listOf("don't", "can't")) assertEquals(before, if (before == "don't") listOf("know") else emptyList(), local.predictNextWords(before, 3))

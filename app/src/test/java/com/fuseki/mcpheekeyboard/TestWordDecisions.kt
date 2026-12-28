@@ -26,6 +26,7 @@ internal fun TapWordSuggester.decide(
     mayChange: Boolean = true,
     readings: MutableList<WordReading>? = null,
     forms: PersonalFormIndex = PersonalFormIndex.EMPTY,
+    includeRow: Boolean = false,
 ): WordDecision {
     val question = WordQuestion(
         word = typed,
@@ -40,7 +41,7 @@ internal fun TapWordSuggester.decide(
         profile = profile,
         forms = forms,
     )
-    return decide(question, seenWords, maxResults, readings)
+    return decide(question, seenWords, maxResults, readings, includeRow)
 }
 
 /** The words that [rawWord] could be once it has ended. */
@@ -71,7 +72,7 @@ internal fun TapWordSuggester.suggest(
     presses: List<TapStreamBuffer.Entry> = emptyList(),
     forms: PersonalFormIndex = PersonalFormIndex.EMPTY,
 ): List<TapSuggestion> = decide(
-    rawWord, textBefore, profile, kept, seenWords = seenWords, maxResults = maxResults, presses = presses, forms = forms,
+    rawWord, textBefore, profile, kept, seenWords = seenWords, maxResults = maxResults, presses = presses, forms = forms, includeRow = true,
 ).row
 
 /** What Space makes of [typed]: another word where the keyboard writes one, or these letters. */

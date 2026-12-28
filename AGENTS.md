@@ -1,17 +1,17 @@
 # McPhee Keyboard — Project Index for Agents
 
-Standalone Android input method (`com.fuseki.mcpheekeyboard`) written in native
-Kotlin + unified Rust JNI (`libmcphee_jni.so` built from `../mcphee/core` + `mcphee-jni/`, zero JavaScript/QuickJS runtime), combining precision-tap
-(`TapWordSuggester`: one rule fitted to recorded typing, `MeantWord`, chooses the word that Space writes, `its` or `it's` by
+Standalone Android input method (`com.fuseki.mcpheekeyboard`) written in Kotlin UI/IME shell +
+unified Rust JNI (`libmcphee_jni.so` built from `../mcphee/core` + `../mcphee/typing` + `mcphee-jni/`, zero JavaScript/QuickJS runtime), combining precision-tap
+(`TapWordSuggester` backed by Rust `mcphee-typing`: one rule fitted to recorded typing, `MeantWord`, chooses the word that Space writes, `its` or `it's` by
 the odds of the two words in the contraction, `ListedWords`, and the row of suggestions marks it beforehand),
-offline slide QWERTY (`SwipeDecoder`), persistent manual-stop buffered voice dictation (`VoiceDictationController`),
+offline slide QWERTY (`SwipeDecoder` backed by Rust `mcphee-typing`), persistent manual-stop buffered voice dictation (`VoiceDictationController`),
 in-app `KeyboardTrainerActivity` (`DRILL` telemetry isolated from personal models), persistent SQLite clipboard
 history (text + images), a 21-layout canonical catalog (`C<N> = 26 - letterKeyCount`, geometry-only `geometry_id`,
 telemetry `layout_lineage`, including lower-right `C15E Arc` and `C16E Arc` grouped and placed by
 `scripts/optimize-ergonomic-layout.py`), and the canonical Rust McPhee engine (`McpheeNativeBridge` + thin Kotlin
-handles `HunspellDictionary`, `McPheeEngine`, `PersonalFormIndex`, `HarperGrammarBridge` running `mcphee-core`
-with `harper-core 3.2` POS-tagged grammar) over bundled Hunspell (`en_US` + `en_US_2026`), frequency (`en-30k`),
-bigram (`en-bigrams`), and etymology (`en-origins` / `en-thesaurus`) data assets synced from `../mcphee` 4.0.0.
+handles `SharedHunspellCache`, `HunspellDictionary`, `McPheeEngine`, `PersonalFormIndex`, `HarperGrammarBridge`,
+`SpaceCleaner`, `McPheeSpec`, `PersonalTypingModel`, `TapWordSuggester`, `SwipeDecoder` running `mcphee-core` +
+`mcphee-typing` with `harper-core 3.2` POS-tagged grammar over ONE shared immutable native asset bundle) synced from `../mcphee` 4.0.0.
 
 All durable project decisions, measurements, and guides live in checked-in
 Markdown files linked through this index. Global workspace rules come from
@@ -57,8 +57,8 @@ organization, product requirements, UI architecture, issue tracking, and telemet
 Run from the repository root:
 
 ```bash
-# Test and rebuild unified native Rust McPhee + Harper JNI libs (host Linux x86_64 for JVM tests + Android arm64-v8a),
-# after every change in ../mcphee/core/ or mcphee-jni/; HarperLibraryTest fails while one of them is older than its source
+# Test and rebuild unified native Rust McPhee + Typing + Harper JNI libs (host Linux x86_64 for JVM tests + Android arm64-v8a),
+# after every change in ../mcphee/core/, ../mcphee/typing/, or mcphee-jni/; HarperLibraryTest fails while one of them is older than its source
 ./scripts/build-mcphee-jni.sh
 
 # Run all JVM unit tests (unified Rust McPhee JNI + TapWordSuggester + SwipeDecoder) and build APK

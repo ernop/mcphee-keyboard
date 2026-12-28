@@ -1,10 +1,12 @@
 package com.fuseki.mcpheekeyboard
 
-import com.fuseki.mcpheekeyboard.suggest.GeneralWords
-import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
+import com.fuseki.mcpheekeyboard.mcphee.McpheeNativeBridge
 import com.fuseki.mcpheekeyboard.ui.Aim
 import com.fuseki.mcpheekeyboard.ui.BorderKey
 import com.fuseki.mcpheekeyboard.ui.KeyBorders
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -36,15 +38,12 @@ class KeyBordersTest {
 
     @Test
     fun theSharesOfTheLettersAreThoseOfTheWordList() {
-        val words = LexiconConstants.parseWordList(TestLexiconAssets.en30kText)
-        val general = GeneralWords(
-            words.mapIndexed { i, word -> GeneralWords.Word(word, i, i, mayBeWritten = true) },
-            knownOffered = emptyList(), knownTyped = emptyList(), web = emptySet(),
-        )
-        val counted = DoubleArray(26)
-        for (word in words) for (ch in word) if (ch in 'a'..'z') counted[ch - 'a'] += general.share(general.placeOf(word)).toDouble()
-        val all = counted.sum()
-        for (i in 0 until 26) assertEquals("${'a' + i}", counted[i] / all, KeyBorders.SHARES[i], 0.000006)
+        val raw = McpheeNativeBridge.typingUtil(
+            "generalLetterShares",
+            buildJsonObject { put("en30kText", JsonPrimitive(TestLexiconAssets.en30kText)) },
+        ) ?: error("generalLetterShares returned null")
+        val shares = McpheeNativeBridge.json.decodeFromJsonElement<List<Double>>(raw)
+        for (i in 0 until 26) assertEquals("${'a' + i}", shares[i], KeyBorders.SHARES[i], 0.000006)
     }
 
     /** With aim points d apart, the border is (difference of the logs) x step² / 2d nearer to the rarer key than the middle. */

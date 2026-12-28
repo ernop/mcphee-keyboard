@@ -161,7 +161,7 @@ object VoiceTextFormatter {
      * start. A word that can also be a name ("mark") does not count, except a function word ("will").
      */
     internal fun isOrdinaryWord(lower: String, dictionary: HunspellDictionary): Boolean {
-        val functionWords = McPheeSpec.get().stopwords
+        val functionWords = McPheeSpec.stopwords
         fun ordinary(word: String) = word != "i" && dictionary.hasLowercaseWord(word) &&
             (word in functionWords || !dictionary.hasCapitalizedForm(word))
         return ordinary(lower) || ordinary(lower.substringBefore('\''))

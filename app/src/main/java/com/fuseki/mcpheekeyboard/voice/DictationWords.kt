@@ -65,7 +65,9 @@ internal class DictationWordPicker(
     /** The words of [text] outside links, addresses and code. */
     private fun wordsOf(text: String): List<String> {
         val blanked = StringBuilder(text)
-        McPheeSpec.get().coreExclusionRegex.forEachMatch(text) { start, end -> for (i in start until end) blanked[i] = ' ' }
+        for ((start, end) in McPheeSpec.coreExclusionSpans(text)) {
+            for (i in start until end) blanked[i] = ' '
+        }
         val prose = blanked.toString()
         val words = ArrayList<String>()
         WORD.forEachMatch(prose) { start, end ->

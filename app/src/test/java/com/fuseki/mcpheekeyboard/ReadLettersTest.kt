@@ -178,7 +178,7 @@ class ReadLettersTest {
      */
     @Test
     fun fewCommonWordsAreMissingAtTheirLastLetter() {
-        val words = LexiconConstants.parseWordList(TestLexiconAssets.en30kText).filter { it.length >= 2 && tap.isKnownWord(it) && !TestLexiconAssets.lexiconFilter.isNoSuggest(it) }.take(1_000)
+        val words = LexiconConstants.parseWordList(TestLexiconAssets.en30kText).filter { it.length >= 2 && tap.isKnownWord(it) && !TestLexiconAssets.dict2026Hunspell.isNoSuggestLower(it) }.take(1_000)
         val rng = java.util.Random(7)
         /** With half as much scatter again as the rule expects. */
         fun careless(word: String) = word.map { ch ->
@@ -452,7 +452,7 @@ class ReadLettersTest {
             for (word in listOf("bigger", "moon", "moons", "suit", "suits")) {
                 val presses = typedOn(board, word)
                 val touched = presses.touched()
-                if (!TestLexiconAssets.lexiconFilter.isNoSuggest(touched)) continue
+                if (!TestLexiconAssets.dict2026Hunspell.isNoSuggestLower(touched)) continue
                 found++
                 val row = tap.decide(question(touched, presses), emptySet()).row
                 assertEquals("$design", listOf(word to true, null), listOf(row.first().let { it.word to it.autoCommit }, row.find { it.word == touched }))

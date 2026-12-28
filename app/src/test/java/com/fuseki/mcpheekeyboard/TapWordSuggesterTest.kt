@@ -1,11 +1,7 @@
 package com.fuseki.mcpheekeyboard
 
-import com.fuseki.mcpheekeyboard.suggest.OneLetterWords
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
-import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
-import com.fuseki.mcpheekeyboard.swipe.ListedWords
-import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
@@ -227,12 +223,18 @@ class TapWordSuggesterTest {
             }
         }
         val avgMs = (nanos / (iterations * queries.size)) / 1_000_000.0
-        val warmParsedMs = ComputingTime.leastNanosOf(rounds = 3) {
-            TapWordSuggester.fromParsed(listedWords, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule, webList, oneLetterWords)
+        val shared = TestLexiconAssets.sharedAssets
+        val warmSharedMs = ComputingTime.leastNanosOf(rounds = 3) {
+            TapWordSuggester.fromShared(
+                shared,
+                TestLexiconAssets.meantWordRuleText,
+                TestLexiconAssets.webListText,
+                TestLexiconAssets.oneLetterWordsText,
+            ).close()
         } / 1_000_000L
-        println("TapWordSuggester JVM coldInit=${initMs}ms warmFromParsed=${warmParsedMs}ms avgQuery=${"%.3f".format(avgMs)}ms")
+        println("TapWordSuggester JVM coldInit=${initMs}ms warmFromShared=${warmSharedMs}ms avgQuery=${"%.3f".format(avgMs)}ms")
         assertTrue("Expected TapWordSuggester cold init < 1000ms, got ${initMs}ms", initMs < 1000L)
-        assertTrue("Expected TapWordSuggester warm fromParsed < 250ms, got ${warmParsedMs}ms", warmParsedMs < 250L)
+        assertTrue("Expected TapWordSuggester warm fromShared < 250ms, got ${warmSharedMs}ms", warmSharedMs < 250L)
         assertTrue("Expected avg tap suggestion latency < 2ms, got ${avgMs}ms", avgMs < 2.0)
         assertNotNull(en30kText)
         assertNotNull(bigramsText)
@@ -479,9 +481,6 @@ class TapWordSuggesterTest {
     companion object {
         private lateinit var en30kText: String
         private lateinit var bigramsText: String
-        private lateinit var listedWords: ListedWords
-        private lateinit var oneLetterWords: OneLetterWords
-        private lateinit var webList: List<String>
         private lateinit var suggester: TapWordSuggester
         private var initMs: Long = 0L
 
@@ -499,9 +498,6 @@ class TapWordSuggesterTest {
             }
             suggester.updateTouchCalibration(TouchCalibration.Profile(spaceReach = MEASURED_CLASSIC_SPACE_REACH))
             initMs = nanos / 1_000_000L
-            listedWords = ListedWords(LexiconConstants.parseWordList(en30kText), SwipeBigramTable.parse(bigramsText))
-            webList = LexiconConstants.parseWordList(TestLexiconAssets.webListText)
-            oneLetterWords = OneLetterWords.parse(TestLexiconAssets.oneLetterWordsText)
         }
     }
 }

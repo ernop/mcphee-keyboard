@@ -120,7 +120,7 @@ class PersonalStyleConformanceTest {
     }
 
     private fun coreExcludedRanges(text: String): List<Pair<Int, Int>> =
-        McPheeSpec.get().coreExclusionRegex.findAll(text).map { it.range.first to (it.range.last + 1) }.toList()
+        McPheeSpec.coreExclusionSpans(text)
 
     @Test
     fun executesSharedUpstreamStyleConformanceSuiteVerbatim() {

@@ -33,8 +33,10 @@ class HarperLibraryTest {
         val root = listOf(File("."), File("..")).first { File(it, "mcphee-jni").isDirectory }
         val mcpheeDir = File(root, "../mcphee").canonicalFile
         val coreSrcDir = File(mcpheeDir, "core/src")
+        val typingSrcDir = File(mcpheeDir, "typing/src")
         val jniSrcDir = File(root, "mcphee-jni/src")
         assertTrue("Expected canonical ../mcphee/core/src at $coreSrcDir", coreSrcDir.isDirectory)
+        assertTrue("Expected canonical ../mcphee/typing/src at $typingSrcDir", typingSrcDir.isDirectory)
         assertTrue("Expected mcphee-jni/src at $jniSrcDir", jniSrcDir.isDirectory)
 
         val entries = mutableListOf(
@@ -42,11 +44,13 @@ class HarperLibraryTest {
             "mcphee-jni/Cargo.lock" to File(root, "mcphee-jni/Cargo.lock"),
             "mcphee-jni/build.rs" to File(root, "mcphee-jni/build.rs"),
             "mcphee/core/Cargo.toml" to File(mcpheeDir, "core/Cargo.toml"),
+            "mcphee/typing/Cargo.toml" to File(mcpheeDir, "typing/Cargo.toml"),
             "mcphee/spec/rules.json" to File(mcpheeDir, "spec/rules.json"),
             "mcphee/spec/vocabulary.json" to File(mcpheeDir, "spec/vocabulary.json"),
         )
         collectRsFiles(jniSrcDir, "mcphee-jni/src", entries)
         collectRsFiles(coreSrcDir, "mcphee/core/src", entries)
+        collectRsFiles(typingSrcDir, "mcphee/typing/src", entries)
         entries.sortBy { it.first }
 
         val md = MessageDigest.getInstance("SHA-256")

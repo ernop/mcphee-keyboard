@@ -164,6 +164,7 @@ fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let mcphee_dir = manifest_dir.join("../../mcphee");
     let core_src_dir = mcphee_dir.join("core/src");
+    let typing_src_dir = mcphee_dir.join("typing/src");
     let jni_src_dir = manifest_dir.join("src");
 
     let mut entries: Vec<(String, PathBuf)> = vec![
@@ -171,12 +172,14 @@ fn main() {
         ("mcphee-jni/Cargo.lock".into(), manifest_dir.join("Cargo.lock")),
         ("mcphee-jni/build.rs".into(), manifest_dir.join("build.rs")),
         ("mcphee/core/Cargo.toml".into(), mcphee_dir.join("core/Cargo.toml")),
+        ("mcphee/typing/Cargo.toml".into(), mcphee_dir.join("typing/Cargo.toml")),
         ("mcphee/spec/rules.json".into(), mcphee_dir.join("spec/rules.json")),
         ("mcphee/spec/vocabulary.json".into(), mcphee_dir.join("spec/vocabulary.json")),
     ];
 
     collect_rs_files(&jni_src_dir, "mcphee-jni/src", &mut entries);
     collect_rs_files(&core_src_dir, "mcphee/core/src", &mut entries);
+    collect_rs_files(&typing_src_dir, "mcphee/typing/src", &mut entries);
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut hasher = Sha256::new();

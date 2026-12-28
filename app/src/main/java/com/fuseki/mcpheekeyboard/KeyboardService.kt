@@ -596,13 +596,6 @@ class KeyboardService :
         lastAppliedTelemetryConfig = snapshotTelemetryConfig()
         layoutChangerOpen = prefsStore.layoutChangerOpen
         prefsStore.registerChangeListener(prefsChangeListener)
-        runCatching {
-            com.fuseki.mcpheekeyboard.mcphee.McPheeSpec.load(
-                com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeAssetLoader(this),
-            )
-        }.onFailure { err ->
-            Log.e(TAG, "MCPHEE_SPEC_PRELOAD_FAILED err=${err.javaClass.simpleName}", err)
-        }
         useBoard(prefsStore.qwertyDesign)
         SwipeEngineHolder.ensureStarted(this)
         HarperGrammarBridge.setScoringFailureListener { code ->
@@ -7474,7 +7467,7 @@ class KeyboardService :
                 return@launch
             }
             val (nextDecision, nextMerge) = withContext(Dispatchers.Default) {
-                val decided = suggester.decide(question, ctxSnapshot).also { it.row }
+                val decided = suggester.decide(question, ctxSnapshot, includeRow = true)
                 decided to crossSpaceMerge(suggester, textBeforeSnapshot, question.word)
             }
             if (gen != inputGeneration || !fieldEdits.unchangedSince(editMark)) return@launch
@@ -7566,7 +7559,7 @@ class KeyboardService :
                     if (suppressedSnapshot?.shouldSuppress(slice.word, slice.charsAfterCursor, liveCaret) == true) {
                         wasSuppressed = true
                     } else {
-                        nextDecision = suggester.decide(question, ctxSnapshot).also { it.row }
+                        nextDecision = suggester.decide(question, ctxSnapshot, includeRow = true)
                         if (!afterBlocksWordEnd) nextMerge = crossSpaceMerge(suggester, textBefore, slice.word)
                     }
                 } else {

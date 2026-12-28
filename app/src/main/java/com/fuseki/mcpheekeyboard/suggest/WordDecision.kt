@@ -7,6 +7,40 @@ import java.util.Locale
 /** [word] as the word lists have it: in lowercase, with straight apostrophes. */
 internal fun lettersOf(word: String): String = word.replace('\u2019', '\'').lowercase(Locale.US)
 
+/** Straight or curly apostrophe. */
+internal fun isApostrophe(ch: Char): Boolean = ch == '\'' || ch == '\u2019'
+
+/** True when [word] has an uppercase letter after its first letter (e.g. `McPhee`, `iPhone`). */
+internal fun hasInnerCapital(word: String): Boolean {
+    var seenLetter = false
+    for (ch in word) {
+        if (ch.isLetter()) {
+            if (seenLetter && ch.isUpperCase()) return true
+            seenLetter = true
+        }
+    }
+    return false
+}
+
+/**
+ * A word that could be meant with its evidence, by [Evidence.ordinal]. Its number must be above
+ * that of the letters on the screen by more than [lead] for it to be written in their place.
+ * For letters that never stay it is endless (`Float.POSITIVE_INFINITY`).
+ */
+class WordReading(val word: String, val evidence: FloatArray, val lead: Float) {
+    operator fun get(kind: Evidence): Float = evidence[kind.ordinal]
+}
+
+internal val ODDS_ESTIMATE_NAMES: List<String> = listOf(
+    "own pair of words",
+    "own word",
+    "general pair of words",
+    "general word",
+    "known word",
+    "word of the web list",
+    "spelling",
+)
+
 /** Whether an app that was given [one] may show [other] for it: a capital, or a curved apostrophe. */
 internal fun isSameLetter(one: Char, other: Char): Boolean = one.equals(other, ignoreCase = true) || (isApostrophe(one) && isApostrophe(other))
 

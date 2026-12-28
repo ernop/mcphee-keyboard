@@ -112,51 +112,5 @@ internal class HunspellDictionary private constructor(
 
         fun parseBytes(id: String, affBytes: ByteArray, dicBytes: ByteArray): HunspellDictionary =
             HunspellDictionary(McpheeNativeBridge.createHunspell(id, affBytes, dicBytes))
-
-        internal fun osaDistanceMax2(a: String, b: String, r0: IntArray, r1: IntArray, r2: IntArray): Int {
-            val m = a.length
-            val n = b.length
-            val diff = kotlin.math.abs(m - n)
-            if (diff > 2) return 3
-            if (m == 0) return n.coerceAtMost(3)
-            if (n == 0) return m.coerceAtMost(3)
-
-            var prev2 = r0
-            var prev1 = r1
-            var curr = r2
-            for (j in 0..n) prev1[j] = j
-
-            for (i in 1..m) {
-                val jMin = (i - 2).coerceAtLeast(1)
-                val jMax = (i + 2).coerceAtMost(n)
-                curr[0] = i
-                if (jMin > 1) curr[jMin - 1] = 3
-                var rowMin = curr[0]
-                val ca = a[i - 1]
-                for (j in jMin..jMax) {
-                    val cb = b[j - 1]
-                    val cost = if (ca == cb) 0 else 1
-                    var v = prev1[j - 1] + cost
-                    val del = prev1[j] + 1
-                    if (del < v) v = del
-                    val ins = curr[j - 1] + 1
-                    if (ins < v) v = ins
-                    if (i > 1 && j > 1 && ca == b[j - 2] && a[i - 2] == cb) {
-                        val tr = prev2[j - 2] + 1
-                        if (tr < v) v = tr
-                    }
-                    if (v > 3) v = 3
-                    curr[j] = v
-                    if (v < rowMin) rowMin = v
-                }
-                if (jMax < n) curr[jMax + 1] = 3
-                if (rowMin > 2) return 3
-                val tmp = prev2
-                prev2 = prev1
-                prev1 = curr
-                curr = tmp
-            }
-            return prev1[n]
-        }
     }
 }

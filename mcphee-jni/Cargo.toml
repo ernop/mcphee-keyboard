@@ -9,6 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 mcphee-core = { path = "../../mcphee/core", features = ["harper", "android-api"] }
+mcphee-typing = { path = "../../mcphee/typing" }
 jni = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

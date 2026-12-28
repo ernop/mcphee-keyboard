@@ -1,6 +1,5 @@
 package com.fuseki.mcpheekeyboard
 
-import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.telemetry.addWrittenText
 import kotlinx.serialization.json.Json
@@ -87,7 +86,7 @@ class WrittenWordsTest {
         )
 
     private fun tokens(text: String) =
-        PersonalTypingModel.extractCleanTokensWithSurface(text, McPheeSpec.get().coreExclusionRegex)
+        PersonalTypingModel.extractCleanTokensWithSurface(text)
 
     @Test
     fun aDocumentReopenedInManySessionsTeachesOnlyWhatWasTypedIntoIt() {
