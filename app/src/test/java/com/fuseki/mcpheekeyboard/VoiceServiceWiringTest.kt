@@ -93,7 +93,7 @@ class VoiceServiceWiringTest {
         assertTrue("hasLastDictation = voiceSession.isActive && voiceDraftStore.past.isNotEmpty()," in body("renderStrip"))
         assertTrue("voiceController?.putBack(finished)" in body("commitVoiceDictation"))
         val takesOver = listOf(
-            "onKeyPress", "onKeyLongPressCommit", "onSwipeGesture", "onBackspaceSwipeDeleteWord",
+            "onKeyPress", "onKeyLongPressCommit", "onSwipeGesture", "onBackspaceScrubStart",
             "onOpenFullScreenWriter", "onOpenSettings", "onStartInput", "markSensitivePasteForCurrentField",
         )
         for (name in takesOver) assertTrue("$name sets the draft aside", "setAsideVoiceDictation()" in body(name))

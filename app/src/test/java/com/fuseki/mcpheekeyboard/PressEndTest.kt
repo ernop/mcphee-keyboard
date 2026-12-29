@@ -1,11 +1,13 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.ui.BackspaceScrubTrack
 import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.KeyDef
 import com.fuseki.mcpheekeyboard.ui.KeyboardHitTester.PressCancelReason
 import com.fuseki.mcpheekeyboard.ui.LongPressSelection
 import com.fuseki.mcpheekeyboard.ui.PointerGestureState
 import com.fuseki.mcpheekeyboard.ui.PointerGestureState.ArrowFlick
+import com.fuseki.mcpheekeyboard.ui.PointerGestureState.BackspaceScrub
 import com.fuseki.mcpheekeyboard.ui.PointerGestureState.BackspaceSwipe
 import com.fuseki.mcpheekeyboard.ui.PointerGestureState.KeyPressed
 import com.fuseki.mcpheekeyboard.ui.PointerGestureState.LongPressPopupActive
@@ -36,8 +38,27 @@ class PressEndTest {
 
     private val space = SpaceLocked(3, 2, 10f, 10f, 0L, contact)
     private val swipe = SwipeActive(10f, 10f, 0L, contact)
-    private fun backspace(repeated: Boolean = false, deletedWord: Boolean = false) =
-        BackspaceSwipe(2, 7, 10f, 10f, 0L, contact, didRepeat = repeated, didWordDelete = deletedWord)
+    private fun backspace(repeated: Boolean = false) =
+        BackspaceSwipe(2, 7, 10f, 10f, 0L, contact, didRepeat = repeated)
+    private fun backspaceScrub(initialTravelPx: Float = 50f) = BackspaceScrub(
+        row = 0,
+        col = 4,
+        downX = 360f,
+        downY = 40f,
+        downTimeMs = 0L,
+        contact = contact,
+        lastX = 360f - initialTravelPx,
+        track = BackspaceScrubTrack(
+            maxSteps = 4,
+            trackLeft = 4f,
+            trackRight = 404f,
+            thumbWidth = 60f,
+            activatePx = 22f,
+            stepPx = 26f,
+            hysteresisPx = 6f,
+            initialTravelPx = initialTravelPx,
+        ),
+    )
     private fun arrow(repeated: Boolean = false, flicked: Boolean = false) =
         ArrowFlick(3, 5, KeyCode.LEFT, KeyCode.WORD_LEFT, 10f, 10f, 0L, contact, didRepeat = repeated, didFlick = flicked)
 
@@ -56,7 +77,6 @@ class PressEndTest {
         PointerGestureState.Idle,
         SpaceTrackpad(3, 2, 10f, 10f, 0L, contact, lastX = 40f),
         backspace(repeated = true),
-        backspace(deletedWord = true),
         arrow(repeated = true),
         arrow(flicked = true),
         pressed(KeyDef("t")).apply { cancel() },
@@ -125,6 +145,18 @@ class PressEndTest {
         held.slideTo(1, 3, KeyDef("t"))
         assertEquals(PressOutcome.TypeKey, held.outcomeAt(PressEnd.LIFT, 1 to 3))
         assertEquals(PressOutcome.TypeKey, held.outcomeAt(PressEnd.OTHER_FINGER, 1 to 3))
+    }
+
+    @Test
+    fun aBackspaceScrubCommitsOnLiftOrSecondThumbAndCancelsOnSystemCancel() {
+        val active = backspaceScrub(initialTravelPx = 50f)
+        assertEquals(PressOutcome.CommitBackspaceScrub(2), active.outcomeAt(PressEnd.LIFT, 0 to 1))
+        assertEquals(PressOutcome.CommitBackspaceScrub(2), active.outcomeAt(PressEnd.OTHER_FINGER, null))
+        assertEquals(PressOutcome.CancelBackspaceScrub, active.outcomeAt(PressEnd.SYSTEM_CANCEL, null))
+
+        val returned = backspaceScrub(initialTravelPx = 0f)
+        assertEquals(PressOutcome.CommitBackspaceScrub(0), returned.outcomeAt(PressEnd.LIFT, 0 to 4))
+        assertEquals(PressOutcome.CancelBackspaceScrub, returned.outcomeAt(PressEnd.SYSTEM_CANCEL, null))
     }
 
     @Test

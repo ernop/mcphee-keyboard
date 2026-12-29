@@ -53,6 +53,26 @@ internal object Deletion {
         return spaces + if (marks + word > 0) marks + word else lastSign(text) ?: 0
     }
 
+    /**
+     * Cumulative UTF-16 lengths before the caret for reversible Backspace scrubbing, starting at `0`
+     * (cancel) and stepping backward one [lastWord] stop at a time to the start of [before].
+     */
+    fun wordStopsBefore(before: String): IntArray {
+        if (before.isEmpty()) return intArrayOf(0)
+        val stops = ArrayList<Int>(16)
+        stops.add(0)
+        var remaining = before
+        var total = 0
+        while (remaining.isNotEmpty()) {
+            val step = lastWord(remaining)
+            if (step <= 0 || step > remaining.length) break
+            total += step
+            stops.add(total)
+            remaining = remaining.substring(0, remaining.length - step)
+        }
+        return stops.toIntArray()
+    }
+
     private const val LINE_ENDS = "\r\n"
 
     private fun signs(text: String) = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(text) }

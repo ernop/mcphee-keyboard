@@ -58,6 +58,7 @@ import com.fuseki.mcpheekeyboard.llm.LlmClient
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
 import com.fuseki.mcpheekeyboard.llm.LlmConfigStore
 import com.fuseki.mcpheekeyboard.llm.LlmResult
+import com.fuseki.mcpheekeyboard.mcphee.BackspaceScrubSession
 import com.fuseki.mcpheekeyboard.mcphee.ComposingWordState
 import com.fuseki.mcpheekeyboard.mcphee.ContentWithheld
 import com.fuseki.mcpheekeyboard.mcphee.Deletion
@@ -515,6 +516,8 @@ class KeyboardService :
     private var selectMode = false
     /** The selections the keyboard's own moves and replacements will report; their echoes skip analysis. */
     private val ownSelections = OwnSelections()
+    /** Active horizontal Backspace scrub session while the finger holds the ruler track. */
+    private var activeBackspaceScrub: BackspaceScrubSession? = null
     private data class TelemetryConfigSnapshot(
         val qwertyDesign: PrefsStore.QwertyDesign,
         val heightPreset: PrefsStore.HeightPreset,
@@ -1031,6 +1034,9 @@ class KeyboardService :
             it.observe(newSelStart, newSelEnd)
             // Typing stops there: the whole field is being selected to be read and replaced.
             if (selectionChanged) recordUnqueuedSelection(oldSelStart, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+            return
+        }
+        if (activeBackspaceScrub != null && ownSelection) {
             return
         }
         readFieldSoon()
@@ -2217,9 +2223,104 @@ class KeyboardService :
         scheduleSuggestionRefresh(REFRESH_DEBOUNCE_MS)
     }
 
-    override fun onBackspaceSwipeDeleteWord(tapMetrics: KeyboardView.KeyTapMetrics?) {
+    override fun onBackspaceScrubStart(): Int {
         setAsideVoiceDictation()
-        handleWordDelete(WordDeleteMode.WHOLE, tapMetrics)
+        val ic = currentInputConnection ?: return 0
+        if (!composingWord.finish(ic)) ic.finishComposingText()
+        val session = buildBackspaceScrubSession(ic)
+        activeBackspaceScrub = session
+        return session.maxStep
+    }
+
+    override fun onBackspaceScrubStep(step: Int) {
+        val session = activeBackspaceScrub ?: return
+        val ic = currentInputConnection ?: return
+        session.previewSelectionFor(step)?.let { (selStart, selEnd) ->
+            if (ic.setSelection(selStart, selEnd)) expectOwnSelection(selStart, selEnd)
+        }
+        session.markPreviewed(step)
+    }
+
+    override fun onBackspaceScrubCommit(step: Int, tapMetrics: KeyboardView.KeyTapMetrics?) {
+        val session = activeBackspaceScrub
+        activeBackspaceScrub = null
+        val ic = currentInputConnection ?: return
+        val deleteChars = session?.deleteCharsAt(step) ?: 0
+        if (step <= 0 || deleteChars <= 0) {
+            if (session != null) restoreScrubSelection(ic, session)
+            return
+        }
+        if (session != null && session.canPreviewSelection && session.previewedStep != step) {
+            session.previewSelectionFor(step)?.let { (selStart, selEnd) ->
+                if (ic.setSelection(selStart, selEnd)) expectOwnSelection(selStart, selEnd)
+            }
+        }
+        handleWordDelete(WordDeleteMode.BEFORE_CURSOR, tapMetrics, scrubDeleteChars = deleteChars)
+    }
+
+    override fun onBackspaceScrubCancel() {
+        val session = activeBackspaceScrub ?: return
+        activeBackspaceScrub = null
+        val ic = currentInputConnection ?: return
+        restoreScrubSelection(ic, session)
+    }
+
+    private fun restoreScrubSelection(ic: InputConnection, session: BackspaceScrubSession) {
+        if (session.canPreviewSelection && session.previewedStep != 0) {
+            if (ic.setSelection(session.origStart, session.origEnd)) {
+                expectOwnSelection(session.origStart, session.origEnd)
+            }
+            hasSelection = session.origStart != session.origEnd
+        }
+    }
+
+    private fun buildBackspaceScrubSession(ic: InputConnection): BackspaceScrubSession {
+        val extracted = readExtractedText(ic)
+        val extractedText = extracted?.text?.toString()
+        if (extracted != null && extractedText != null) {
+            val selStart = extracted.selectionStart.coerceIn(0, extractedText.length)
+            val selEnd = extracted.selectionEnd.coerceIn(0, extractedText.length)
+            val lo = minOf(selStart, selEnd)
+            val hi = maxOf(selStart, selEnd)
+            return BackspaceScrubSession.create(
+                beforeSelection = extractedText.substring(0, lo),
+                selectedChars = hi - lo,
+                origStart = extracted.startOffset + selStart,
+                origEnd = extracted.startOffset + selEnd,
+                anchorEnd = extracted.startOffset + hi,
+            )
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val st = runCatching { ic.getSurroundingText(SCRUB_SURROUNDING_CHARS, 0, 0) }.getOrNull()
+            if (st != null) {
+                val text = st.text.toString()
+                val selStart = st.selectionStart.coerceIn(0, text.length)
+                val selEnd = st.selectionEnd.coerceIn(0, text.length)
+                val lo = minOf(selStart, selEnd)
+                val hi = maxOf(selStart, selEnd)
+                val isGhost = TextEditPlanner.isHostGhostPlaceholder(text, currentPackageName)
+                val before = if (isGhost) "" else InputBufferBorder.scrub(text.substring(0, lo), currentPackageName)
+                val hasOffsets = st.offset >= 0 && st.selectionStart >= 0 && st.selectionEnd >= 0
+                return BackspaceScrubSession.create(
+                    beforeSelection = before,
+                    selectedChars = if (isGhost) 0 else (hi - lo),
+                    origStart = if (hasOffsets) st.offset + selStart else -1,
+                    origEnd = if (hasOffsets) st.offset + selEnd else -1,
+                    anchorEnd = if (hasOffsets) st.offset + hi else -1,
+                )
+            }
+        }
+        val selectedLen = runCatching { ic.getSelectedText(0)?.length }.getOrNull() ?: 0
+        val rawBefore = runCatching { ic.getTextBeforeCursor(SCRUB_SURROUNDING_CHARS, 0)?.toString() }.getOrNull().orEmpty()
+        val before = InputBufferBorder.scrub(rawBefore, currentPackageName)
+        val hasCachedOffsets = lastSelectionStart >= 0 && lastSelectionEnd >= 0
+        return BackspaceScrubSession.create(
+            beforeSelection = before,
+            selectedChars = selectedLen,
+            origStart = if (hasCachedOffsets) lastSelectionStart else -1,
+            origEnd = if (hasCachedOffsets) lastSelectionEnd else -1,
+            anchorEnd = if (hasCachedOffsets) maxOf(lastSelectionStart, lastSelectionEnd) else -1,
+        )
     }
 
     /** A press that typed nothing changes no text; it is only recorded. */
@@ -5494,6 +5595,7 @@ class KeyboardService :
         pendingEdit = null
         editSession.begin(sameField)
         selectingAll = null
+        activeBackspaceScrub = null
         ownSelections.clear()
         lastAutoCorrectState = null
     }
@@ -6830,6 +6932,7 @@ class KeyboardService :
     private fun handleWordDelete(
         mode: WordDeleteMode,
         tapMetrics: KeyboardView.KeyTapMetrics? = null,
+        scrubDeleteChars: Int? = null,
     ) {
         refreshJob?.cancel()
         refreshJob = null
@@ -6851,6 +6954,8 @@ class KeyboardService :
             val caret = extracted.selectionEnd.coerceIn(0, currentText.length)
             val (delStart, delEnd) = if (anchor != caret) {
                 minOf(anchor, caret) to maxOf(anchor, caret)
+            } else if (scrubDeleteChars != null) {
+                (caret - scrubDeleteChars.coerceAtMost(caret)) to caret
             } else {
                 val (before, after) = mode.lengths(currentText.substring(0, caret), currentText.substring(caret))
                 (caret - before) to (caret + after)
@@ -6910,10 +7015,15 @@ class KeyboardService :
                 handleDelete(ic, tapMetrics = tapMetrics)
                 return
             }
-            val readBefore = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull()
+            val readLen = maxOf(64, (scrubDeleteChars ?: 0) + 64)
+            val readBefore = runCatching { ic.getTextBeforeCursor(readLen, 0)?.toString() }.getOrNull()
             val before = readBefore.orEmpty()
             val after = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull().orEmpty()
-            val (beforeLen, afterLen) = mode.lengths(before, after)
+            val (beforeLen, afterLen) = if (scrubDeleteChars != null) {
+                scrubDeleteChars.coerceAtMost(before.length) to 0
+            } else {
+                mode.lengths(before, after)
+            }
             if (beforeLen == 0 && afterLen == 0) {
                 deleted(edit = null, 0, 0)
                 return scheduleSuggestionRefresh(delayMs = 0L)
@@ -6929,7 +7039,7 @@ class KeyboardService :
                     followingText = after.drop(afterLen),
                     followingIsFieldEnd = after.length < 64,
                     caretBefore = null,
-                    precedingIsFieldStart = readBefore != null && before.length < 64,
+                    precedingIsFieldStart = readBefore != null && before.length < readLen,
                 ),
             )
             deleted(edit, before = beforeLen, after = afterLen)
@@ -8474,6 +8584,8 @@ class KeyboardService :
         private const val SWIPE_SELECTION_GRACE_MS = 600L
         private const val AUTO_SPACE_SELECTION_GRACE_MS = 1200L
         private const val TOUCH_CALIBRATION_REFRESH_MS = 60_000L
+        // Physical phone width reaches ~15 words on the Backspace ruler; 512 UTF-16 units covers ~80+ words over Binder.
+        private const val SCRUB_SURROUNDING_CHARS = 512
         private const val RETROSPECTIVE_COLLISION_MARGIN_BITS = 1.5f
         private val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '\n')
         private val AUTO_CORRECT_PUNCTUATION = hashSetOf('.', ',', '!', '?', ';', ':')

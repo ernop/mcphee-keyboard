@@ -2,6 +2,8 @@ package com.fuseki.mcpheekeyboard
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
 import androidx.core.content.ContextCompat
@@ -73,12 +75,63 @@ class LayoutScreenshotTest {
             val voiceSession: VoiceSessionSnapshot = VoiceSessionSnapshot(),
             val vowelAccentEnabled: Boolean = false,
             val muteRareLetters: Boolean = false,
+            val spreadKeyLetters: Boolean = false,
+            val alwaysUppercaseKeys: Boolean = false,
+            val showToolsRow: Boolean = true,
+            val showSuggestionsRow: Boolean = true,
+            val publicStatsOnly: Boolean = false,
+            val scrubBackspaceDemo: Boolean = false,
         )
 
         val specs = buildList {
             for (design in PrefsStore.QwertyDesign.entries) {
                 add(Spec(fileName = "${design.id}.png", design = design))
             }
+            add(
+                Spec(
+                    fileName = "c16_astra_styled.png",
+                    design = PrefsStore.QwertyDesign.COMPACT_16_ASTRA,
+                    vowelAccentEnabled = true,
+                    muteRareLetters = true,
+                    spreadKeyLetters = true,
+                    alwaysUppercaseKeys = true,
+                ),
+            )
+            add(
+                Spec(
+                    fileName = "c16_astra_minimal_styled.png",
+                    design = PrefsStore.QwertyDesign.COMPACT_16_ASTRA,
+                    vowelAccentEnabled = true,
+                    muteRareLetters = true,
+                    spreadKeyLetters = true,
+                    alwaysUppercaseKeys = true,
+                    showToolsRow = false,
+                    showSuggestionsRow = false,
+                ),
+            )
+            add(
+                Spec(
+                    fileName = "c16_astra_backspace_scrub.png",
+                    design = PrefsStore.QwertyDesign.COMPACT_16_ASTRA,
+                    vowelAccentEnabled = true,
+                    muteRareLetters = true,
+                    spreadKeyLetters = true,
+                    alwaysUppercaseKeys = true,
+                    scrubBackspaceDemo = true,
+                ),
+            )
+            add(
+                Spec(
+                    fileName = "chooser_public.png",
+                    design = PrefsStore.QwertyDesign.COMPACT_16_ASTRA,
+                    openLayoutChanger = true,
+                    vowelAccentEnabled = true,
+                    muteRareLetters = true,
+                    spreadKeyLetters = true,
+                    alwaysUppercaseKeys = true,
+                    publicStatsOnly = true,
+                ),
+            )
             add(
                 Spec(
                     fileName = "chooser_compact.png",
@@ -124,6 +177,10 @@ class LayoutScreenshotTest {
         inst.runOnMainSync {
             for (spec in specs) {
                 val toolArea = UnifiedToolAreaView(ctx)
+                toolArea.setRowVisibility(
+                    showToolRow = spec.showToolsRow,
+                    showSuggestionRow = spec.showSuggestionsRow,
+                )
                 toolArea.renderUtilityControls(
                     cursorWord = null,
                     editing = EditingRowState(
@@ -162,7 +219,7 @@ class LayoutScreenshotTest {
                             design = spec.design,
                             previousDesign = PrefsStore.QwertyDesign.COMPACT_16_LOCAL,
                             slideTypingEnabled = true,
-                            layoutStats = realLayoutStats,
+                            layoutStats = if (spec.publicStatsOnly) emptyMap() else realLayoutStats,
                         ),
                     )
                     setCatalogExpanded(spec.expandCatalog)
@@ -174,6 +231,8 @@ class LayoutScreenshotTest {
                     setNumberRowEnabled(false)
                     setVowelAccentEnabled(spec.vowelAccentEnabled)
                     setMuteRareLetters(spec.muteRareLetters)
+                    setSpreadKeyLetters(spec.spreadKeyLetters)
+                    setAlwaysUppercaseKeys(spec.alwaysUppercaseKeys)
                     setHeightScale(PrefsStore.HeightPreset.TALL.scale)
                     setEnterLabel("Go")
                     setTouchAdaptation(spec.touchAdaptMode, TouchCalibration.EMPTY)
@@ -196,6 +255,40 @@ class LayoutScreenshotTest {
                 root.layout(0, 0, widthPx, measuredH)
                 root.measure(wSpec, View.MeasureSpec.makeMeasureSpec(measuredH, View.MeasureSpec.EXACTLY))
                 root.layout(0, 0, widthPx, measuredH)
+
+                if (spec.scrubBackspaceDemo) {
+                    val stepsSeen = mutableListOf<Int>()
+                    kb.setKeyboardActionListener(
+                        object : KeyboardView.KeyboardActionListener {
+                            override fun onKeyPress(keyCode: Int, keyLabel: String, canonicalTap: com.fuseki.mcpheekeyboard.swipe.SwipePoint?, tapMetrics: KeyboardView.KeyTapMetrics?) = Unit
+                            override fun onKeyLongPressCommit(charText: String, canonicalTap: com.fuseki.mcpheekeyboard.swipe.SwipePoint?, tapMetrics: KeyboardView.KeyTapMetrics?) = Unit
+                            override fun onSwipeGesture(points: List<com.fuseki.mcpheekeyboard.swipe.SwipePoint>, pointTimesMs: List<Long>, tapMetrics: KeyboardView.KeyTapMetrics?) = Unit
+                            override fun onCursorStep(deltaChars: Int, tapMetrics: KeyboardView.KeyTapMetrics?) = Unit
+                            override fun onBackspaceScrubStart(): Int = 6
+                            override fun onBackspaceScrubStep(step: Int) { stepsSeen.add(step) }
+                            override fun onBackspaceScrubCommit(step: Int, tapMetrics: KeyboardView.KeyTapMetrics?) = Unit
+                            override fun onBackspaceScrubCancel() = Unit
+                            override fun onShiftHeld(held: Boolean) = Unit
+                            override fun onKeyPressCancelled(cancel: KeyboardView.KeyPressCancel) = Unit
+                        },
+                    )
+                    val downTime = SystemClock.uptimeMillis()
+                    val startX = kb.width - 40f * density
+                    val rowY = 28f * density
+                    val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, startX, rowY, 0)
+                    val left1 = MotionEvent.obtain(downTime, downTime + 20L, MotionEvent.ACTION_MOVE, startX - 28f * density, rowY, 0)
+                    val left4 = MotionEvent.obtain(downTime, downTime + 40L, MotionEvent.ACTION_MOVE, startX - 110f * density, rowY, 0)
+                    val backRight = MotionEvent.obtain(downTime, downTime + 60L, MotionEvent.ACTION_MOVE, startX - 82f * density, rowY, 0)
+                    kb.onTouchEvent(down)
+                    kb.onTouchEvent(left1)
+                    kb.onTouchEvent(left4)
+                    kb.onTouchEvent(backRight)
+                    down.recycle()
+                    left1.recycle()
+                    left4.recycle()
+                    backRight.recycle()
+                    assertTrue("Backspace scrub should advance left and step back right: $stepsSeen", stepsSeen == listOf(1, 4, 3))
+                }
 
                 val bmp = Bitmap.createBitmap(widthPx, measuredH, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bmp)

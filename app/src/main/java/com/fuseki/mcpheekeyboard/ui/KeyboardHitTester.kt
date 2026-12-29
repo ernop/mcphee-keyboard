@@ -76,16 +76,6 @@ object KeyboardHitTester {
         }
     }
 
-    /**
-     * Physical horizontal drag threshold (in px) for Backspace swipe-left whole-word delete.
-     * Tracks `1.15 * unitWidthPx` on 10-column QWERTY while capping at `62dp` (~9.8 mm) so wide
-     * superkey boards (`C14`–`C21`) never require an overly long drag.
-     */
-    fun resolveBackspaceWordDeleteThresholdPx(unitWidthPx: Float, density: Float): Float {
-        val d = density.coerceAtLeast(0.5f)
-        return (unitWidthPx * 1.15f).coerceIn(44f * d, 62f * d)
-    }
-
     fun findNearestKey(
         rows: List<List<KeyHitBox>>,
         x: Float,

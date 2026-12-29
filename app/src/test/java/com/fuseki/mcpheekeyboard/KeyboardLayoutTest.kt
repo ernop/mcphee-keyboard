@@ -584,12 +584,6 @@ class KeyboardLayoutTest {
         assertEquals(313.6f, (r3Rects[2].right + r3Rects[3].left) * 0.5f, 1e-4f)
         assertEquals(3f, r3Rects[2].left - r3Rects[1].right, 1e-4f)
 
-        // Backspace swipe-left threshold stays sensible on 10-col QWERTY and caps cleanly on wide superkey boards.
-        val classicThr = KeyboardHitTester.resolveBackspaceWordDeleteThresholdPx(unitWidthPx = 44.8f * 2.25f, density = 2.25f)
-        val c16Thr = KeyboardHitTester.resolveBackspaceWordDeleteThresholdPx(unitWidthPx = 90f * 2.25f, density = 2.25f)
-        assertEquals(44.8f * 2.25f * 1.15f, classicThr, 1e-2f)
-        assertEquals(62f * 2.25f, c16Thr, 1e-2f)
-
         // Letters and commas never slide-retarget onto adjacent word-jump / nav keys.
         assertEquals(
             KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT,

@@ -6,30 +6,30 @@
 
 An offline Android keyboard with larger keys, direct editing controls, and built-in spelling, grammar, and repetition checking (paired with [McPhee](https://github.com/ernop/mcphee)). Everything runs locally on the phone with no account or cloud sync, and nothing typed in a password field is recorded.
 
-<img src="docs/screenshots/keyboard-c10.png" width="420" alt="McPhee Keyboard showing the C10 layout with larger keys, dedicated Backspace and Delete, cursor arrows, and the tools and suggestions rows">
+<img src="docs/screenshots/keyboard-c16a.png" width="420" alt="McPhee Keyboard showing the C16A Astra layout with 10 combined letter keys, dedicated Backspace and Delete, cursor arrows, and the editing, tools, and suggestions rows">
 
-*One of the built-in combined-letter layouts (`C10`): familiar QWERTY positions with a few compatible letters sharing wider keys, dedicated Backspace (`⌫`) and forward Delete (`Del`), bottom-row cursor arrows, and the top tool and suggestion rows.*
+*One of the built-in combined-letter layouts (`C16A Astra`): 10 wide letter keys in familiar QWERTY regions with optional keycap styling (even letter spacing, blue vowels, dimmed rare letters, and uppercase labels), dedicated Backspace (`⌫`) and forward Delete (`Del`), word and character arrows, and the editing, tool, and suggestion rows.*
 
 ## Appearance & Layouts
 
 On first install, the keyboard starts on a standard QWERTY layout so you can type immediately. When you want to adjust how it looks or behaves, `KB ▾` opens a live switcher directly above the keys so you can test changes in place:
 
-<img src="docs/screenshots/layout-chooser.png" width="420" alt="Live layout switcher dock open above the keyboard">
+<img src="docs/screenshots/layout-chooser.png" width="420" alt="Live layout switcher dock open above the C16A Astra keyboard">
 
-- **Choice of layouts:** Stay on classic QWERTY, use a navigation-strip or split thumb layout, or try combined-letter layouts (`C1` through `C21`) that trade extra keys for wider targets while keeping vowels separate and predicting the intended word as you type.
+- **Choice of layouts:** Stay on classic QWERTY, use a navigation-strip or split thumb layout, or try combined-letter layouts (`C1` through `C21`, including `C16A Astra`) that trade extra keys for wider targets while keeping vowels separate and predicting the intended word as you type.
 - **Adjustable header and height:** Choose `Compact`, `Normal`, or `Tall` key height, and hide or show the tools row, suggestions row, or number row independently. Hiding tools and suggestions leaves the fixed editing row and a slim `KB ▾` strip.
 - **Readable combined keys:** Every letter on a board renders at one uniform size without dot separators. Long-pressing a combined key shows only the letters printed on that key in the exact same order. Optional visual aids let you space letters out inside each key, highlight vowels in blue, dim rare letters, use uppercase keycaps, or sort letters alphabetically inside each key.
 
-<img src="docs/screenshots/keyboard-minimal-styled.png" width="420" alt="Minimal 10-letter-key layout with extra header rows hidden and optional letter spacing, blue vowels, dimmed rare letters, and uppercase keycaps enabled">
+<img src="docs/screenshots/keyboard-minimal-styled.png" width="420" alt="Minimal C16A Astra layout with tools and suggestions rows hidden, leaving the fixed editing row and slim layout strip">
 
-*The same keyboard configured minimally: extra header rows hidden, fewer and wider letter keys (`C16`), and optional keycap styling turned on (even spacing, blue vowels, dimmed rare letters, and uppercase labels).*
+*The same `C16A Astra` keyboard configured minimally: tools and suggestions rows hidden, leaving the fixed editing row and slim `KB ▾` strip.*
 
 ## Typing, Navigation & Editing
 
 The editing row keeps **Copy All · All · Copy · Paste · Cut · Undo · Clear** in fixed positions. Unavailable commands stay dimmed. **All** selects the field. **Copy** and **Cut** require selected text. **Clear** leaves the clipboard and clipboard history alone. **Undo** gives the cleared text back until something else is typed or pasted or another field starts; private fields have no Undo. Password fields disable the row.
 
 - **Typing and touch adaptation:** Offline word prediction and autocorrect, optional glide typing across keys, and optional touch calibration that adapts tap targets to where your thumbs actually land over time.
-- **Direct cursor and delete controls:** Character (`←` / `→`) and word-jumping (`◀W` / `W▶`) arrows, horizontal Spacebar drag to move the cursor, swipe left from Backspace (or `✕w`) to delete the last word or the selection, plus a dedicated navigation pad with sticky text selection.
+- **Direct cursor and delete controls:** Character (`←` / `→`) and word-jumping (`◀W` / `W▶`) arrows, horizontal Spacebar drag to move the cursor, bidirectional slideable Backspace (drag left across the ruler track to mark words backward, slide right to un-mark or cancel at the right edge, and release to delete), single-tap word delete (`✕w`), plus a dedicated navigation pad with sticky text selection.
 - **Voice dictation:** Built-in speech input (`🎤`) displays live spoken text across the suggestions bar before inserting it.
 
 ## Proofreading & Writing Tools

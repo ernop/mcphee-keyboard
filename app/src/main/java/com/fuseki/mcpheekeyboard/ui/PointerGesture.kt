@@ -105,7 +105,18 @@ internal sealed class PointerGestureState {
         override val contact: TouchContactInfo,
         var didRepeat: Boolean = false,
         var repeatCount: Int = 0,
-        var didWordDelete: Boolean = false,
+    ) : PointerGestureState(), Press
+
+    /** Dragging horizontally from Backspace scrubs backward/forward across word stops before committing on release. */
+    data class BackspaceScrub(
+        override val row: Int,
+        override val col: Int,
+        override val downX: Float,
+        override val downY: Float,
+        override val downTimeMs: Long,
+        override val contact: TouchContactInfo,
+        var lastX: Float,
+        val track: BackspaceScrubTrack,
     ) : PointerGestureState(), Press
 
     data class ArrowFlick(
@@ -169,6 +180,74 @@ internal class LongPressSelection(
     }
 }
 
+/**
+ * Bidirectional horizontal scrubber mapped across Backspace's row.
+ *
+ * Tracks clamped leftward travel from the right rest edge so dragging past either end leaves
+ * zero dead travel when reversing direction, with small hysteresis at each word boundary so
+ * thumb jitter does not oscillate between steps.
+ */
+internal class BackspaceScrubTrack(
+    val maxSteps: Int,
+    val trackLeft: Float,
+    val trackRight: Float,
+    val thumbWidth: Float,
+    val activatePx: Float,
+    val stepPx: Float,
+    val hysteresisPx: Float,
+    initialTravelPx: Float,
+) {
+    val restCenterX: Float = trackRight - thumbWidth * 0.5f
+    val minCenterX: Float = (trackLeft + thumbWidth * 0.5f).coerceAtMost(restCenterX)
+    val trackTravelPx: Float = (restCenterX - minCenterX).coerceAtLeast(0f)
+
+    /** Maximum word steps reachable within the physical track width. */
+    val reachableSteps: Int = if (maxSteps <= 0 || stepPx <= 0f || trackTravelPx < activatePx) {
+        0
+    } else {
+        minOf(maxSteps, 1 + ((trackTravelPx - activatePx) / stepPx).toInt())
+    }
+
+    /** Left travel clamp: either the physical left edge or slightly past the last available word stop. */
+    val maxTravelPx: Float = if (reachableSteps <= 0) {
+        0f
+    } else {
+        minOf(trackTravelPx, enterLeftPx(reachableSteps) + stepPx * 0.45f)
+    }
+
+    var travelPx: Float = initialTravelPx.coerceIn(0f, maxTravelPx)
+        private set
+
+    var currentStep: Int = 0
+        private set
+
+    val thumbCenterX: Float get() = (restCenterX - travelPx).coerceIn(minCenterX, restCenterX)
+
+    init {
+        updateStepForTravel()
+    }
+
+    /** Leftward travel threshold at which [step] (`>= 1`) activates. */
+    fun enterLeftPx(step: Int): Float = activatePx + (step - 1) * stepPx
+
+    /** Advances by horizontal pointer delta [dx] (negative = left, positive = right). True when [currentStep] changed. */
+    fun moveBy(dx: Float): Boolean {
+        travelPx = (travelPx - dx).coerceIn(0f, maxTravelPx)
+        val prev = currentStep
+        updateStepForTravel()
+        return currentStep != prev
+    }
+
+    private fun updateStepForTravel() {
+        while (currentStep < reachableSteps && travelPx >= enterLeftPx(currentStep + 1)) {
+            currentStep++
+        }
+        while (currentStep > 0 && travelPx <= enterLeftPx(currentStep) - hysteresisPx) {
+            currentStep--
+        }
+    }
+}
+
 /** What ended a press. */
 internal enum class PressEnd {
     /** Its finger lifted. */
@@ -194,6 +273,12 @@ internal sealed class PressOutcome {
 
     /** Hands its slide-typing trace to the decoder. */
     object DecodeSwipe : PressOutcome()
+
+    /** Finishes a Backspace scrub by deleting [step] marked word stops (0 restores the caret with nothing deleted). */
+    data class CommitBackspaceScrub(val step: Int) : PressOutcome()
+
+    /** System cancelled a Backspace scrub; restores the caret without deleting anything. */
+    object CancelBackspaceScrub : PressOutcome()
 
     /** Types nothing and is reported as a cancelled press. */
     data class Cancel(val reason: PressCancelReason) : PressOutcome()
@@ -225,7 +310,8 @@ internal fun PointerGestureState.outcomeAt(end: PressEnd, keyUnderFinger: Pair<I
             PressRelease.NONE -> PressOutcome.None
         }
         is PointerGestureState.SpaceLocked -> PressOutcome.TypeKey
-        is PointerGestureState.BackspaceSwipe -> if (didWordDelete || didRepeat) PressOutcome.None else PressOutcome.TypeKey
+        is PointerGestureState.BackspaceSwipe -> if (didRepeat) PressOutcome.None else PressOutcome.TypeKey
+        is PointerGestureState.BackspaceScrub -> PressOutcome.CommitBackspaceScrub(track.currentStep)
         is PointerGestureState.ArrowFlick -> if (didFlick || didRepeat) PressOutcome.None else PressOutcome.TypeKey
         is PointerGestureState.LongPressPopupActive -> PressOutcome.TypePopupCharacter(selection.selected)
         is PointerGestureState.SwipeActive -> PressOutcome.DecodeSwipe
@@ -236,5 +322,6 @@ internal fun PointerGestureState.outcomeAt(end: PressEnd, keyUnderFinger: Pair<I
         PressOutcome.TypeKey, is PressOutcome.Cancel -> PressOutcome.Cancel(PressCancelReason.SYSTEM_CANCEL)
         is PressOutcome.TypePopupCharacter -> PressOutcome.Cancel(PressCancelReason.SYSTEM_CANCEL_LONG_PRESS)
         PressOutcome.DecodeSwipe -> PressOutcome.Cancel(PressCancelReason.SYSTEM_CANCEL_SWIPE)
+        is PressOutcome.CommitBackspaceScrub, PressOutcome.CancelBackspaceScrub -> PressOutcome.CancelBackspaceScrub
     }
 }

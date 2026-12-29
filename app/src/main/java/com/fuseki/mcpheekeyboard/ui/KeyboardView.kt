@@ -121,7 +121,14 @@ class KeyboardView @JvmOverloads constructor(
             tapMetrics: KeyTapMetrics? = null,
         )
         fun onCursorStep(deltaChars: Int, tapMetrics: KeyTapMetrics? = null)
-        fun onBackspaceSwipeDeleteWord(tapMetrics: KeyTapMetrics? = null)
+        /** Begins a horizontal Backspace scrub; returns the number of backward word stops available. */
+        fun onBackspaceScrubStart(): Int
+        /** Updates the live selection preview to [step] backward word stops (`0` restores the caret). */
+        fun onBackspaceScrubStep(step: Int)
+        /** Commits a Backspace scrub at [step] (`0` restores the caret without deleting anything). */
+        fun onBackspaceScrubCommit(step: Int, tapMetrics: KeyTapMetrics? = null)
+        /** Cancels an active Backspace scrub after system cancellation or detach without deleting text. */
+        fun onBackspaceScrubCancel()
         /** After its press the finger stays on Shift while others type, and when it leaves. */
         fun onShiftHeld(held: Boolean)
         fun onKeyPressCancelled(cancel: KeyPressCancel)
@@ -257,6 +264,14 @@ class KeyboardView @JvmOverloads constructor(
         color = keyShadowColor
     }
     private val keyShadowRect = RectF()
+    private val scrubTrackRect = RectF()
+    private val scrubFillRect = RectF()
+    private val scrubThumbRect = RectF()
+    private val scrubTrackPath = Path()
+    private val scrubTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
     private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.9f * density
@@ -911,6 +926,10 @@ class KeyboardView @JvmOverloads constructor(
         if (gestureState is PointerGestureState.SwipeActive && swipePointsX.size >= 2) {
             drawSwipeTrail(canvas)
         }
+        val scrub = gestureState as? PointerGestureState.BackspaceScrub
+        if (scrub != null) {
+            drawBackspaceScrubTrack(canvas, scrub)
+        }
     }
 
     private fun drawKey(canvas: Canvas, rowIndex: Int, colIndex: Int, rect: RectF, keyDef: KeyDef, isPressed: Boolean) {
@@ -1554,21 +1573,64 @@ class KeyboardView @JvmOverloads constructor(
                     }
 
                     is PointerGestureState.BackspaceSwipe -> {
-                        if (!st.didRepeat && !st.didWordDelete) {
+                        if (!st.didRepeat) {
                             val swipeLeftPx = st.downX - x
-                            val unitW = coordMapper?.unitW ?: (40f * density)
+                            val dy = abs(y - st.downY)
                             val unitH = coordMapper?.unitH ?: (baseKeyHeight * heightScale)
-                            val minSwipePx = KeyboardHitTester.resolveBackspaceWordDeleteThresholdPx(unitW, density)
-                            if (swipeLeftPx >= minSwipePx && abs(y - st.downY) <= unitH * 0.9f) {
-                                st.didWordDelete = true
+                            val activatePx = BACKSPACE_SCRUB_ACTIVATE_DP * density
+                            if (swipeLeftPx >= activatePx && dy <= unitH * 0.9f && swipeLeftPx > dy * 1.15f) {
                                 cancelHoldRunnables()
                                 dismissKeyPreview()
-                                if (hapticsEnabled) {
-                                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                val maxSteps = listener?.onBackspaceScrubStart() ?: 0
+                                val bsRect = keyRects.getOrNull(st.row)?.getOrNull(st.col)
+                                    ?: RectF(0f, 0f, width.toFloat(), unitH)
+                                val trackLeft = keyMarginH
+                                val trackRight = (width.toFloat() - keyMarginH).coerceAtLeast(trackLeft + 1f)
+                                val thumbW = bsRect.width()
+                                    .coerceIn(BACKSPACE_SCRUB_MIN_THUMB_DP * density, BACKSPACE_SCRUB_MAX_THUMB_DP * density)
+                                    .coerceAtMost(trackRight - trackLeft)
+                                val track = BackspaceScrubTrack(
+                                    maxSteps = maxSteps,
+                                    trackLeft = trackLeft,
+                                    trackRight = trackRight,
+                                    thumbWidth = thumbW,
+                                    activatePx = activatePx,
+                                    stepPx = BACKSPACE_SCRUB_STEP_DP * density,
+                                    hysteresisPx = BACKSPACE_SCRUB_HYSTERESIS_DP * density,
+                                    initialTravelPx = swipeLeftPx,
+                                )
+                                gestureState = PointerGestureState.BackspaceScrub(
+                                    row = st.row,
+                                    col = st.col,
+                                    downX = st.downX,
+                                    downY = st.downY,
+                                    downTimeMs = st.downTimeMs,
+                                    contact = st.contact,
+                                    lastX = x,
+                                    track = track,
+                                )
+                                if (track.currentStep > 0) {
+                                    if (hapticsEnabled) {
+                                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    }
+                                    listener?.onBackspaceScrubStep(track.currentStep)
                                 }
-                                listener?.onBackspaceSwipeDeleteWord(metricsOf(st, x, y, event.eventTime))
+                                invalidate()
                             }
                         }
+                        return true
+                    }
+
+                    is PointerGestureState.BackspaceScrub -> {
+                        val dx = x - st.lastX
+                        st.lastX = x
+                        if (st.track.moveBy(dx)) {
+                            if (hapticsEnabled) {
+                                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                            listener?.onBackspaceScrubStep(st.track.currentStep)
+                        }
+                        invalidate()
                         return true
                     }
 
@@ -1911,7 +1973,7 @@ class KeyboardView @JvmOverloads constructor(
         val rollover = end == PressEnd.OTHER_FINGER
         val outcome = st.outcomeAt(end, keyUnderFinger)
         val trace = if (outcome == PressOutcome.DecodeSwipe) takeSwipeTrace(st, x, y, timeMs) else null
-        clearTouchState()
+        clearTouchState(cancelActiveScrub = false)
         when (outcome) {
             PressOutcome.None -> Unit
             PressOutcome.TypeKey -> {
@@ -1926,6 +1988,11 @@ class KeyboardView @JvmOverloads constructor(
             PressOutcome.DecodeSwipe -> if (trace != null) {
                 listener?.onSwipeGesture(trace.first, trace.second, metricsOf(st, x, y, timeMs, rolloverRelease = rollover))
             }
+            is PressOutcome.CommitBackspaceScrub -> listener?.onBackspaceScrubCommit(
+                outcome.step,
+                metricsOf(st, x, y, timeMs, rolloverRelease = rollover),
+            )
+            PressOutcome.CancelBackspaceScrub -> listener?.onBackspaceScrubCancel()
             is PressOutcome.Cancel -> reportPressCancel(st, outcome.reason, x, y, timeMs, keyUnderFinger)
         }
     }
@@ -1970,7 +2037,8 @@ class KeyboardView @JvmOverloads constructor(
         listener?.onShiftHeld(false)
     }
 
-    private fun clearTouchState() {
+    private fun clearTouchState(cancelActiveScrub: Boolean = true) {
+        val hadScrub = cancelActiveScrub && gestureState is PointerGestureState.BackspaceScrub
         cancelHoldRunnables()
         dismissKeyPreview()
         dismissLongPressPopup()
@@ -1982,6 +2050,9 @@ class KeyboardView @JvmOverloads constructor(
         swipePointsY.clear()
         swipePointTimesMs.clear()
         invalidate()
+        if (hadScrub) {
+            listener?.onBackspaceScrubCancel()
+        }
     }
 
     private fun recordSwipeSample(x: Float, y: Float, minStepPx: Float, dtMs: Long): Float {
@@ -2030,6 +2101,109 @@ class KeyboardView @JvmOverloads constructor(
                 trailPaint,
             )
         }
+    }
+
+    private fun drawBackspaceScrubTrack(canvas: Canvas, st: PointerGestureState.BackspaceScrub) {
+        val bsRect = keyRects.getOrNull(st.row)?.getOrNull(st.col) ?: return
+        val track = st.track
+
+        // Cover Backspace's row cleanly so the keys morph into the full-width ruler track.
+        if (freeBoardOnScreen == null) {
+            val rowRects = keyRects.getOrNull(st.row)
+            val rowTop = rowRects?.minOfOrNull { it.top } ?: bsRect.top
+            val rowBottom = rowRects?.maxOfOrNull { it.bottom } ?: bsRect.bottom
+            keyPaint.color = keyboardBgColor
+            canvas.drawRect(
+                0f,
+                (rowTop - keyMarginV * 0.5f).coerceAtLeast(0f),
+                width.toFloat(),
+                (rowBottom + keyMarginV * 0.5f + 1.5f * density).coerceAtMost(height.toFloat()),
+                keyPaint,
+            )
+        }
+
+        scrubTrackRect.set(track.trackLeft, bsRect.top, track.trackRight, bsRect.bottom)
+        keyShadowRect.set(
+            scrubTrackRect.left,
+            scrubTrackRect.top + 1.2f * density,
+            scrubTrackRect.right,
+            scrubTrackRect.bottom + 1.2f * density,
+        )
+        canvas.drawRoundRect(keyShadowRect, keyCornerRadius, keyCornerRadius, keyShadowPaint)
+
+        keyPaint.color = keyBgColor
+        canvas.drawRoundRect(scrubTrackRect, keyCornerRadius, keyCornerRadius, keyPaint)
+
+        val thumbCenterX = track.thumbCenterX
+        val isActive = track.currentStep > 0
+
+        scrubTrackPath.reset()
+        scrubTrackPath.addRoundRect(scrubTrackRect, keyCornerRadius, keyCornerRadius, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(scrubTrackPath)
+
+        if (isActive) {
+            scrubFillRect.set(thumbCenterX, scrubTrackRect.top, scrubTrackRect.right, scrubTrackRect.bottom)
+            keyPaint.color = shiftOneShotBgColor
+            canvas.drawRect(scrubFillRect, keyPaint)
+        }
+
+        val halfStep = track.stepPx * 0.5f
+        if (halfStep >= 2f * density) {
+            val tickInset = 8f * density
+            val minX = scrubTrackRect.left + tickInset
+            val maxX = scrubTrackRect.right - tickInset
+            val anchorTickX = track.restCenterX - track.activatePx
+            val kMin = kotlin.math.ceil((anchorTickX - maxX) / halfStep).toInt()
+            val kMax = kotlin.math.floor((anchorTickX - minX) / halfStep).toInt()
+            val cy = scrubTrackRect.centerY()
+            val majorHalfH = scrubTrackRect.height() * 0.21f
+            val minorHalfH = scrubTrackRect.height() * 0.11f
+            for (k in kMin..kMax) {
+                val tickX = anchorTickX - k * halfStep
+                if (tickX < minX || tickX > maxX) continue
+                val isMajor = k % 2 == 0
+                val stepIndex = if (k < 0) 0 else 1 + (k + 1) / 2
+                when {
+                    isActive && tickX > thumbCenterX -> {
+                        scrubTickPaint.color = actionBgColor
+                        scrubTickPaint.alpha = if (isMajor) 105 else 68
+                    }
+                    stepIndex <= track.reachableSteps -> {
+                        scrubTickPaint.color = keyHintColor
+                        scrubTickPaint.alpha = if (isMajor) 115 else 72
+                    }
+                    else -> {
+                        scrubTickPaint.color = keyRareTextColor
+                        scrubTickPaint.alpha = if (isMajor) 52 else 34
+                    }
+                }
+                scrubTickPaint.strokeWidth = (if (isMajor) 1.5f else 1.1f) * density
+                val halfH = if (isMajor) majorHalfH else minorHalfH
+                canvas.drawLine(tickX, cy - halfH, tickX, cy + halfH, scrubTickPaint)
+            }
+        }
+        canvas.restore()
+
+        canvas.drawRoundRect(scrubTrackRect, keyCornerRadius, keyCornerRadius, keyBorderPaint)
+
+        val halfThumb = track.thumbWidth * 0.5f
+        scrubThumbRect.set(thumbCenterX - halfThumb, bsRect.top, thumbCenterX + halfThumb, bsRect.bottom)
+        keyShadowRect.set(
+            scrubThumbRect.left,
+            scrubThumbRect.top + 1.2f * density,
+            scrubThumbRect.right,
+            scrubThumbRect.bottom + 1.2f * density,
+        )
+        canvas.drawRoundRect(keyShadowRect, keyCornerRadius, keyCornerRadius, keyShadowPaint)
+
+        keyPaint.color = if (isActive) actionBgColor else specialBgColor
+        canvas.drawRoundRect(scrubThumbRect, keyCornerRadius, keyCornerRadius, keyPaint)
+        if (!isActive) {
+            canvas.drawRoundRect(scrubThumbRect, keyCornerRadius, keyCornerRadius, keyBorderPaint)
+        }
+        val iconColor = if (isActive) keyTextOnAccent else keyTextColor
+        drawBackspaceIcon(canvas, thumbCenterX, scrubThumbRect.centerY(), iconColor, track.thumbWidth)
     }
 
     private fun isSwipeLetterKey(keyDef: KeyDef): Boolean = keyDef.isLetterKey
@@ -2222,6 +2396,11 @@ class KeyboardView @JvmOverloads constructor(
         private const val BOTTOM_ROW_EXTRA_PAINT_DP = 8f
         private const val BOTTOM_ROW_MARGIN_H_DP = 3f
         private const val ARROW_FLICK_DP = 20f
+        private const val BACKSPACE_SCRUB_ACTIVATE_DP = 22f
+        private const val BACKSPACE_SCRUB_STEP_DP = 26f
+        private const val BACKSPACE_SCRUB_HYSTERESIS_DP = 6f
+        private const val BACKSPACE_SCRUB_MIN_THUMB_DP = 48f
+        private const val BACKSPACE_SCRUB_MAX_THUMB_DP = 68f
         private const val SPACE_TRACKPAD_ACTIVATE_DP = 30f
         private const val SPACE_TRACKPAD_STEP_DP = 13f
         private const val MERGED_LETTER_SPACING = 0.05f
