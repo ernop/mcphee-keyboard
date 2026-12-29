@@ -25,11 +25,15 @@ img = data.get('imageGen') or {}
 img_provider = img.get('activeProvider') or ''
 img_keys = [k for k, v in (img.get('apiKeysByProvider') or {}).items() if (v or '').strip()]
 img_prompts = img.get('prompts') or []
-if (not url or not model) and not img:
-    raise SystemExit("ERROR: settings.json must set text LLM ('endpointUrl' + 'model') and/or 'imageGen'")
+voice = data.get('voiceTranscribe') or {}
+voice_model = (voice.get('model') or '').strip()
+has_voice_key = bool((voice.get('apiKey') or '').strip())
+if (not url or not model) and not img and not voice:
+    raise SystemExit("ERROR: settings.json must set text LLM ('endpointUrl' + 'model'), 'imageGen', and/or 'voiceTranscribe'")
 print(
     f"Validated config: text_model={model or '(unset)'} actions={len(actions)} "
     f"hasTextKey={'yes' if bool(data.get('apiKey')) else 'no'} "
+    f"voiceModel={voice_model or '(default)'} hasVoiceKey={'yes' if has_voice_key else 'no'} "
     f"imageProvider={img_provider or '(default)'} imageKeys={len(img_keys)} imagePrompts={len(img_prompts)}"
 )
 PY

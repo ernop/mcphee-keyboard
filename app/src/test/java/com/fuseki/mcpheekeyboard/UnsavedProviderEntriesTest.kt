@@ -83,7 +83,7 @@ class UnsavedProviderEntriesTest {
         assertTrue(Regex("""doAfterTextChanged \{[^}]*noteTypedImgEntries\(\)""").containsMatchIn(settings))
 
         val state = body("override fun onSaveInstanceState(")
-        for (part in listOf("unsavedImg", "selectedImgProvider", "filledAi", "apiKeyBoundOrigin")) assertTrue(part, part in state)
+        for (part in listOf("unsavedImg", "selectedImgProvider", "filledAi", "filledVoice", "apiKeyBoundOrigin")) assertTrue(part, part in state)
         assertTrue("apiKeyBoundOrigin = " in body("override fun onRestoreInstanceState("))
     }
 

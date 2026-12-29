@@ -1,21 +1,11 @@
 package com.fuseki.mcpheekeyboard.voice
 
-import android.Manifest
-import android.annotation.SuppressLint
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.util.Log
-import androidx.core.content.ContextCompat
+import com.fuseki.mcpheekeyboard.llm.LlmConfig
 import com.fuseki.mcpheekeyboard.mcphee.HunspellDictionary
 import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
 import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
@@ -87,7 +77,7 @@ data class VoiceSessionSnapshot(
     val asPast: PastDictation get() = PastDictation(draft, id)
 }
 
-/** Pure-Kotlin dictation text formatting, segment stitching, and SpeechRecognizer error mapping. */
+/** Pure-Kotlin dictation text formatting and segment stitching. */
 object VoiceTextFormatter {
 
     private val SENTENCE_END = charArrayOf('.', '!', '?', '\n')
@@ -189,34 +179,31 @@ object VoiceTextFormatter {
         if (trimmedEnd.isEmpty()) return true
         return trimmedEnd.last() in SENTENCE_END
     }
+}
 
-    /** Returns `(structuredCode, userMessage)` for a `SpeechRecognizer.ERROR_*` code. */
-    fun describeError(errorCode: Int): Pair<String, String> = when (errorCode) {
-        SpeechRecognizer.ERROR_AUDIO -> "VOICE_AUDIO" to "Microphone audio error"
-        SpeechRecognizer.ERROR_CLIENT -> "VOICE_CLIENT" to "Voice input canceled"
-        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "VOICE_PERMISSION" to "Mic permission needed"
-        SpeechRecognizer.ERROR_NETWORK -> "VOICE_NETWORK" to "Speech network error"
-        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "VOICE_NETWORK_TIMEOUT" to "Speech network timeout"
-        SpeechRecognizer.ERROR_NO_MATCH -> "VOICE_NO_MATCH" to "No speech recognized"
-        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "VOICE_BUSY" to "Speech recognizer busy"
-        SpeechRecognizer.ERROR_SERVER -> "VOICE_SERVER" to "Speech service error"
-        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "VOICE_TIMEOUT" to "No speech heard"
-        10 -> "VOICE_TOO_MANY_REQUESTS" to "Too many voice requests"
-        11 -> "VOICE_SERVER_DISCONNECTED" to "Speech service disconnected"
-        12 -> "VOICE_LANGUAGE_NOT_SUPPORTED" to "Voice language not supported"
-        13 -> "VOICE_LANGUAGE_UNAVAILABLE" to "Offline voice pack unavailable"
-        14 -> "VOICE_CANNOT_CHECK_SUPPORT" to "Speech service cannot check language support"
-        15 -> "VOICE_DOWNLOAD_EVENTS_UNAVAILABLE" to "Speech model download events unavailable"
-        else -> "VOICE_ERR_$errorCode" to "Voice input error ($errorCode)"
-    }
+/** Structured voice recognition error codes and user-facing descriptions. */
+internal enum class VoiceError(
+    val code: String,
+    val userMessage: String,
+    val isSilence: Boolean = false,
+    val afterSpeech: Boolean = false,
+) {
+    AUDIO("VOICE_AUDIO", "Microphone audio error"),
+    CLIENT("VOICE_CLIENT", "Voice input canceled"),
+    PERMISSION("VOICE_PERMISSION", "Mic permission needed"),
+    API_KEY_MISSING("VOICE_API_KEY_MISSING", "Gemini API key needed for voice dictation"),
+    AUTH_FAILED("VOICE_AUTH_FAILED", "Gemini API key rejected"),
+    NETWORK("VOICE_NETWORK", "Voice connection error"),
+    NETWORK_TIMEOUT("VOICE_NETWORK_TIMEOUT", "Voice connection timed out"),
+    RATE_LIMITED("VOICE_RATE_LIMITED", "Voice service rate limited"),
+    SERVER("VOICE_SERVER", "Voice transcription service error"),
+    NO_MATCH("VOICE_NO_MATCH", "No speech recognized", isSilence = true, afterSpeech = true),
+    TIMEOUT("VOICE_TIMEOUT", "No speech heard", isSilence = true, afterSpeech = false),
 }
 
 internal interface VoiceRecognizerAdapter {
     /** The speech service that listens, as [VoiceTiming.engine] records it. */
     val engine: String
-
-    /** Whether the app behind it has permission to use the internet, true also where Android does not tell. */
-    val mayUseInternet: Boolean
 
     /** [words]: the user's own, for the recognizer to tell from similar ones. */
     fun startListening(words: List<String>)
@@ -239,24 +226,24 @@ internal interface VoiceRecognizerListener {
 
     /** The end of a session, with its last words if there are any. */
     fun onFinal(heard: HeardSpeech?)
-    fun onError(errorCode: Int)
+    fun onError(error: VoiceError, detailMessage: String? = null)
 }
 
 internal interface VoiceEngineFactory {
     fun hasRecordAudioPermission(): Boolean
+    fun hasApiKey(): Boolean = true
 
-    /** The phone's own recognizer, null when it has none. */
+    /** Opens a recognizer adapter, or returns null when unavailable. */
     fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter?
 }
 
 /**
- * Persistent manual-stop speech-to-text controller backed by Android's on-device [SpeechRecognizer]. No other
- * recognizer takes its place: that would be the user's choice, since it may send the sound away.
+ * Persistent manual-stop speech-to-text controller backed by Gemini Transcribe Live.
  *
- * Separates the user's dictation session ([VoiceSessionSnapshot]) from Android's bounded recognition
- * requests. One request ([dictationRequest]) goes on through pauses and gives its text in segments; when it
- * ends, or a recognizer ends it at a pause all the same, the next one follows, until the user taps Insert,
- * Pause or Cancel. In between the microphone is closed ([VoiceSessionState.REARMING]).
+ * Separates the user's dictation session ([VoiceSessionSnapshot]) from individual live streaming
+ * passes. One session goes on through pauses and gives its text in segments; if a pass ends
+ * cleanly (e.g., server session rollover), the next one follows until the user taps Insert, Pause,
+ * or Cancel. In between the microphone is closed ([VoiceSessionState.REARMING]).
  *
  * Words the recognizer showed and never finished stay as an unconfirmed segment, whatever stopped it.
  * A session that stops without any words ends, so a still deck always holds some.
@@ -277,28 +264,31 @@ class VoiceDictationController internal constructor(
 ) {
 
     /**
-     * [isOrdinaryWord] as in [VoiceTextFormatter.caseFirstWord]; [isContentWithheld]: the field in
-     * use now keeps its content out of storage; [dictationWords]: the user's words for a recognizer
-     * that opens now, after the dictation so far.
+     * [configProvider] supplies the active Gemini voice configuration; [isOrdinaryWord] as in
+     * [VoiceTextFormatter.caseFirstWord]; [isContentWithheld]: the field in use now keeps its
+     * content out of storage; [dictationWords]: the user's words for a recognizer that opens now,
+     * after the dictation so far.
      */
     constructor(
         context: Context,
+        configProvider: () -> LlmConfig,
         isOrdinaryWord: (String) -> Boolean,
         isContentWithheld: () -> Boolean,
         dictationWords: (String) -> DictationWords,
         callback: Callback,
-    ) : this(context, isOrdinaryWord, isContentWithheld, dictationWords, callback, Handler(Looper.getMainLooper()))
+    ) : this(context, configProvider, isOrdinaryWord, isContentWithheld, dictationWords, callback, Handler(Looper.getMainLooper()))
 
     // A Handler removes only the callbacks it posted itself, so posting and removal share one.
     private constructor(
         context: Context,
+        configProvider: () -> LlmConfig,
         isOrdinaryWord: (String) -> Boolean,
         isContentWithheld: () -> Boolean,
         dictationWords: (String) -> DictationWords,
         callback: Callback,
         handler: Handler,
     ) : this(
-        factory = AndroidVoiceEngineFactory(context),
+        factory = GeminiTranscribeEngineFactory(context, configProvider, handler),
         callback = callback,
         scheduleDelay = { delayMs, r -> handler.postDelayed(r, delayMs) },
         cancelDelay = { r -> handler.removeCallbacks(r) },
@@ -396,6 +386,8 @@ class VoiceDictationController internal constructor(
     )
 
     fun hasRecordAudioPermission(): Boolean = factory.hasRecordAudioPermission()
+
+    fun hasApiKey(): Boolean = factory.hasApiKey()
 
     /** Starts a fresh persistent manual-stop dictation session. One set aside before any word gives way to it. */
     fun start(): Boolean {
@@ -705,15 +697,19 @@ class VoiceDictationController internal constructor(
                 if (gen == recognizerGen) handlePassEnd(heard)
             }
 
-            override fun onError(errorCode: Int) {
-                if (gen == recognizerGen) handleRecognizerError(errorCode)
+            override fun onError(error: VoiceError, detailMessage: String?) {
+                if (gen == recognizerGen) handleRecognizerError(error, detailMessage)
             }
+        }
+
+        if (!factory.hasApiKey()) {
+            return fail(VoiceError.API_KEY_MISSING.code, VoiceError.API_KEY_MISSING.userMessage)
         }
 
         val rec = runCatching { factory.create(listener) }.getOrElse { err ->
             logError("VOICE_INIT_FAILED err=${err.javaClass.simpleName}")
             return fail("VOICE_INIT_FAILED", "Voice engine failed to start")
-        } ?: return fail("VOICE_SERVICE_UNAVAILABLE", "The phone has no speech recognizer of its own")
+        } ?: return fail("VOICE_SERVICE_UNAVAILABLE", "Voice transcription service unavailable")
 
         recognizer = rec
         withheld = isContentWithheld()
@@ -724,14 +720,14 @@ class VoiceDictationController internal constructor(
 
         // Without what was said into a field whose content is withheld.
         val said = VoiceTextFormatter.joinSegments(segments).storable?.text.orEmpty()
-        val words = if (rec.mayUseInternet) DictationWords() else dictationWords(said)
+        val words = dictationWords(said)
         listed = words.sources
         val started = runCatching { rec.startListening(words.list) }
         started.exceptionOrNull()?.let { logError("VOICE_START_FAILED err=${it.javaClass.simpleName}") }
         // The recognizer may already have ended this pass from inside that call.
         if (gen != recognizerGen) return false
         if (started.isFailure) return fail("VOICE_START_FAILED", "Voice input failed to start")
-        logInfo("VOICE_START ok=true sid=$currentSessionId gen=$gen rearm=$isRearm internet=${rec.mayUseInternet} words=${words.sources}")
+        logInfo("VOICE_START ok=true sid=$currentSessionId gen=$gen rearm=$isRearm engine=${rec.engine} words=${words.sources}")
         return true
     }
 
@@ -818,20 +814,16 @@ class VoiceDictationController internal constructor(
         }
     }
 
-    private fun handleRecognizerError(rawErrorCode: Int) {
-        val (code, message) = VoiceTextFormatter.describeError(rawErrorCode)
-        val isSilence = rawErrorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
-            rawErrorCode == SpeechRecognizer.ERROR_NO_MATCH
-        // Only this one comes after speech, about which the recognizer then thought.
-        val afterSpeech = rawErrorCode == SpeechRecognizer.ERROR_NO_MATCH
-        val wasListening = noteEarlyEnd(closedAt = silentSinceElapsedMs?.takeIf { afterSpeech } ?: elapsedMs())
+    private fun handleRecognizerError(error: VoiceError, detailMessage: String?) {
+        val message = detailMessage?.takeIf { it.isNotBlank() } ?: error.userMessage
+        val wasListening = noteEarlyEnd(closedAt = silentSinceElapsedMs?.takeIf { error.afterSpeech } ?: elapsedMs())
         when {
-            isSilence && sessionState == VoiceSessionState.FINISHING -> {
+            error.isSilence && sessionState == VoiceSessionState.FINISHING -> {
                 keepPartial()
                 endFinishing()
             }
-            isSilence && wasListening -> scheduleRearm(reason = code, early = true)
-            else -> fail(code, message)
+            error.isSilence && wasListening -> scheduleRearm(reason = error.code, early = true)
+            else -> fail(error.code, message)
         }
     }
 
@@ -966,107 +958,5 @@ class VoiceDictationController internal constructor(
         private const val TAIL_UNCONFIRMED = "VOICE_TAIL_UNCONFIRMED"
         internal const val STOP_FINALIZATION_TIMEOUT_MS = 4_000L
         internal const val REARM_DELAY_MS = 120L
-    }
-}
-
-/** The longest session that Google's recognizers accept; they ignore a longer one. */
-private const val SESSION_LENGTH_MS = 300_000
-
-/**
- * What the recognizer is asked for, as the extras of its intent. From Android 13 on that is one session through
- * all pauses, with its text in segments: it lasts [SESSION_LENGTH_MS] and then until the speaker is silent. Google's
- * recognizers read the length as an Int. A Long reads as 0 there, and the session would end at the first pause.
- * How long a silence may be is left out, since they cut it to 10 seconds.
- *
- * [words] are the user's own. The names of the phone's contacts are not among them: the recognizer is asked to look them
- * up itself. From Android 14 on it is also asked how sure it is of each word and when the word began.
- */
-internal fun dictationRequest(language: String, callingPackage: String, sdk: Int, words: List<String>): Map<String, Any> = buildMap {
-    put(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-    put(RecognizerIntent.EXTRA_LANGUAGE, language)
-    put(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-    put(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-    put(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-    put(RecognizerIntent.EXTRA_CALLING_PACKAGE, callingPackage)
-    if (sdk >= Build.VERSION_CODES.TIRAMISU) {
-        put(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS)
-        put(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, SESSION_LENGTH_MS)
-        put(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
-        put(RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS, false)
-        // They refuse an empty list.
-        if (words.isNotEmpty()) put(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(words))
-        put(RecognizerIntent.EXTRA_ENABLE_BIASING_DEVICE_CONTEXT, true)
-    }
-    if (sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-        put(RecognizerIntent.EXTRA_REQUEST_WORD_CONFIDENCE, true)
-        put(RecognizerIntent.EXTRA_REQUEST_WORD_TIMING, true)
-    }
-}
-
-private class AndroidVoiceEngineFactory(
-    private val context: Context,
-) : VoiceEngineFactory {
-
-    override fun hasRecordAudioPermission(): Boolean =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-
-    /**
-     * What Android says now about the app of the phone's own recognizer: an update can give it the permission. Only the
-     * system's configuration names that app.
-     */
-    @SuppressLint("DiscouragedApi")
-    private fun recognizerMayUseInternet(): Boolean {
-        val id = context.resources.getIdentifier("config_defaultOnDeviceSpeechRecognitionService", "string", "android")
-        val app = if (id == 0) null else ComponentName.unflattenFromString(context.getString(id))?.packageName
-        // Android also answers "denied" for an app that it does not show or that is not there.
-        val shown = app != null && runCatching { context.packageManager.getPackageInfo(app, 0) }.isSuccess
-        if (!shown) Log.w("VoiceDictation", "VOICE_ENGINE_APP_UNKNOWN app=$app")
-        return !shown || context.packageManager.checkPermission(Manifest.permission.INTERNET, app) == PackageManager.PERMISSION_GRANTED
-    }
-
-    private fun intentFor(words: List<String>): Intent {
-        val langTag = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-        for ((name, value) in dictationRequest(langTag, context.packageName, Build.VERSION.SDK_INT, words)) when (value) {
-            is Int -> intent.putExtra(name, value)
-            is Boolean -> intent.putExtra(name, value)
-            is String -> intent.putExtra(name, value)
-            is ArrayList<*> -> intent.putStringArrayListExtra(name, value.mapTo(ArrayList()) { it as String })
-            else -> error("No recognizer reads $name as ${value.javaClass.simpleName}")
-        }
-        return intent
-    }
-
-    override fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) return null
-        val rec = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-        rec.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) = listener.onReadyForSpeech()
-            override fun onBeginningOfSpeech() = listener.onBeginningOfSpeech()
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() = listener.onEndOfSpeech()
-            override fun onError(error: Int) = listener.onError(error)
-            override fun onSegmentResults(segmentResults: Bundle) = listener.onSegment(heardIn(segmentResults))
-            override fun onEndOfSegmentedSession() = listener.onEndOfSegmentedSession()
-            override fun onResults(results: Bundle?) = listener.onFinal(heardIn(results))
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull { it.isNotBlank() }
-                listener.onPartialText(partial)
-            }
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-
-        return object : VoiceRecognizerAdapter {
-            override val engine = "on_device"
-            override val mayUseInternet = recognizerMayUseInternet()
-            override fun startListening(words: List<String>) = rec.startListening(intentFor(words))
-            override fun stopListening() = rec.stopListening()
-            override fun cancel() = rec.cancel()
-            override fun destroy() = rec.destroy()
-        }
     }
 }

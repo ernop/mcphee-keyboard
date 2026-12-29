@@ -53,6 +53,8 @@ import com.fuseki.mcpheekeyboard.llm.LlmClient
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
 import com.fuseki.mcpheekeyboard.llm.LlmConfigStore
 import com.fuseki.mcpheekeyboard.llm.LlmResult
+import com.fuseki.mcpheekeyboard.llm.VoiceApiKeySource
+import com.fuseki.mcpheekeyboard.llm.VoiceTranscribeConfig
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
@@ -63,6 +65,8 @@ import com.fuseki.mcpheekeyboard.telemetry.telemetryStatusText
 import com.fuseki.mcpheekeyboard.trainer.KeyboardTrainerActivity
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
 import com.fuseki.mcpheekeyboard.ui.LayoutMiniMapView
+import com.fuseki.mcpheekeyboard.voice.GeminiTranscribeEngineFactory
+import com.fuseki.mcpheekeyboard.voice.VoiceTestResult
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveStore
 import com.fuseki.mcpheekeyboard.writing.WritingComposerActivity
@@ -128,6 +132,11 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var textMcpheeStatus: TextView
     private lateinit var textTelemetryStatus: TextView
     private lateinit var textTouchAdaptStatus: TextView
+    private lateinit var textVoiceStatus: TextView
+    private lateinit var editVoiceModel: EditText
+    private lateinit var editVoiceApiKey: EditText
+    private lateinit var buttonTestVoice: Button
+    private var voiceTestJob: Job? = null
     private lateinit var textAiStatus: TextView
     private lateinit var editAiEndpoint: EditText
     private lateinit var editAiModel: EditText
@@ -145,6 +154,9 @@ class SettingsActivity : AppCompatActivity() {
 
     /** What this screen itself last put into the text AI fields. Anything else in them was typed. */
     private var filledAi = ProviderEntries()
+
+    /** What this screen itself last put into the voice dictation fields. Anything else in them was typed. */
+    private var filledVoice = ProviderEntries()
 
     private var keyboardShown = false
 
@@ -185,6 +197,10 @@ class SettingsActivity : AppCompatActivity() {
         textMcpheeStatus = findViewById(R.id.textMcpheeStatus)
         textTelemetryStatus = findViewById(R.id.textTelemetryStatus)
         textTouchAdaptStatus = findViewById(R.id.textTouchAdaptStatus)
+        textVoiceStatus = findViewById(R.id.textVoiceStatus)
+        editVoiceModel = findViewById(R.id.editVoiceModel)
+        editVoiceApiKey = findViewById(R.id.editVoiceApiKey)
+        buttonTestVoice = findViewById(R.id.buttonTestVoice)
         textAiStatus = findViewById(R.id.textAiStatus)
         editAiEndpoint = findViewById(R.id.editAiEndpoint)
         editAiModel = findViewById(R.id.editAiModel)
@@ -205,6 +221,7 @@ class SettingsActivity : AppCompatActivity() {
         setupMcpheeSection()
         setupPreferencesSection()
         setupAiSection()
+        setupVoiceSection()
         setupImageGenSection()
         onBackPressedDispatcher.addCallback(this, unsavedGuard)
         setupPlaygroundSection()
@@ -233,9 +250,15 @@ class SettingsActivity : AppCompatActivity() {
         super.onResume()
         val before = currentLlmConfig
         currentLlmConfig = llmConfigStore.load()
-        if (currentLlmConfig.copy(imageGen = null) != before.copy(imageGen = null)) {
+        if (currentLlmConfig.copy(imageGen = null, voiceTranscribe = null) != before.copy(imageGen = null, voiceTranscribe = null)) {
             // Repaired or pushed from the computer meanwhile: saving the old fields would undo that.
             if (aiFieldEntries() == filledAi) populateAiFields(currentLlmConfig) else renderAiStatus(currentLlmConfig)
+        }
+        if (currentLlmConfig.voiceTranscribe != before.voiceTranscribe ||
+            currentLlmConfig.effectiveVoiceApiKeyWithSource() != before.effectiveVoiceApiKeyWithSource() ||
+            currentLlmConfig.unreadable != before.unreadable
+        ) {
+            if (voiceFieldEntries() == filledVoice) populateVoiceFields(currentLlmConfig) else renderVoiceStatus(currentLlmConfig)
         }
         populateImageGenFields(currentLlmConfig.effectiveImageGen(), selectedImgProvider)
         updateBuildInfo()
@@ -253,6 +276,7 @@ class SettingsActivity : AppCompatActivity() {
         outState.putString(STATE_SELECTED_IMG_PROVIDER, selectedImgProvider.name)
         outState.putString(STATE_UNSAVED_IMG, Json.encodeToString(unsavedImg))
         outState.putString(STATE_FILLED_AI, Json.encodeToString(filledAi))
+        outState.putString(STATE_FILLED_VOICE, Json.encodeToString(filledVoice))
         outState.putString(STATE_AI_KEY_ORIGIN, apiKeyBoundOrigin)
     }
 
@@ -260,6 +284,7 @@ class SettingsActivity : AppCompatActivity() {
         state.getString(STATE_SELECTED_IMG_PROVIDER)?.let { selectedImgProvider = ImageProvider.valueOf(it) }
         state.getString(STATE_UNSAVED_IMG)?.let { unsavedImg = Json.decodeFromString(it) }
         state.getString(STATE_FILLED_AI)?.let { filledAi = Json.decodeFromString(it) }
+        state.getString(STATE_FILLED_VOICE)?.let { filledVoice = Json.decodeFromString(it) }
         // The fields get their texts back here. Taken for typing, that would bind an old key to a new server.
         isUpdatingAiFields = true
         super.onRestoreInstanceState(state)
@@ -926,6 +951,7 @@ class SettingsActivity : AppCompatActivity() {
                 filledAi = aiFieldEntries()
                 updateUnsavedGuard()
                 renderAiStatus(currentLlmConfig)
+                renderVoiceStatus(currentLlmConfig)
                 Toast.makeText(this, "Saved AI settings", Toast.LENGTH_SHORT).show()
             }
         }
@@ -972,6 +998,126 @@ class SettingsActivity : AppCompatActivity() {
             showAiActionsDialog()
         }
     }
+
+    private fun setupVoiceSection() {
+        populateVoiceFields(currentLlmConfig)
+
+        for (field in listOf(editVoiceModel, editVoiceApiKey)) {
+            field.doAfterTextChanged {
+                if (!isUpdatingAiFields) {
+                    renderVoiceStatus(currentLlmConfig)
+                    updateUnsavedGuard()
+                }
+            }
+        }
+
+        findViewById<Button>(R.id.buttonSaveVoice).setOnClickListener {
+            val model = editVoiceModel.text?.toString()?.trim().orEmpty()
+                .ifEmpty { VoiceTranscribeConfig.DEFAULT_MODEL }
+            val key = editVoiceApiKey.text?.toString()?.trim().orEmpty()
+            storeLlmConfig({ stored ->
+                val base = stored.effectiveVoiceTranscribe()
+                stored.copy(
+                    voiceTranscribe = base.copy(
+                        apiKey = key,
+                        model = model,
+                    ),
+                )
+            }) {
+                populateVoiceFields(currentLlmConfig)
+                updateUnsavedGuard()
+                Toast.makeText(this, "Saved voice settings", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        buttonTestVoice.setOnClickListener {
+            if (voiceTestJob?.isActive == true) {
+                voiceTestJob?.cancel()
+                buttonTestVoice.text = "Test"
+                textVoiceStatus.text = "Voice connection test cancelled."
+                textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+                return@setOnClickListener
+            }
+            val model = editVoiceModel.text?.toString()?.trim().orEmpty()
+                .ifEmpty { VoiceTranscribeConfig.DEFAULT_MODEL }
+            val typedKey = editVoiceApiKey.text?.toString()?.trim().orEmpty()
+            val candidateConfig = currentLlmConfig.copy(
+                voiceTranscribe = currentLlmConfig.effectiveVoiceTranscribe().copy(
+                    apiKey = typedKey,
+                    model = model,
+                ),
+            )
+            val effectiveKey = candidateConfig.effectiveVoiceApiKey()
+            if (effectiveKey.isEmpty()) {
+                textVoiceStatus.text = "VOICE_API_KEY_MISSING: Gemini API key needed for voice dictation"
+                textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.error))
+                return@setOnClickListener
+            }
+            textVoiceStatus.text = "Testing live WebSocket handshake to $model\u2026"
+            textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            buttonTestVoice.text = "Cancel"
+            voiceTestJob = scope.launch {
+                val res = GeminiTranscribeEngineFactory.testConnection(effectiveKey, model)
+                buttonTestVoice.text = "Test"
+                when (res) {
+                    is VoiceTestResult.Success -> {
+                        textVoiceStatus.text = "Connected (${res.latencyMs} ms · ${res.model})"
+                        textVoiceStatus.setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.success))
+                    }
+                    is VoiceTestResult.Error -> {
+                        textVoiceStatus.text = "${res.code}: ${res.userMessage}"
+                        textVoiceStatus.setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.error))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun populateVoiceFields(cfg: LlmConfig) {
+        val voice = cfg.effectiveVoiceTranscribe()
+        isUpdatingAiFields = true
+        try {
+            editVoiceModel.setText(voice.effectiveModel())
+            editVoiceApiKey.setText(voice.apiKey)
+        } finally {
+            isUpdatingAiFields = false
+        }
+        filledVoice = voiceFieldEntries()
+        renderVoiceStatus(cfg)
+    }
+
+    private fun renderVoiceStatus(cfg: LlmConfig) {
+        val unsaved = voiceFieldEntries().changedFrom(filledVoice)
+        val notSaved = if (unsaved.isEmpty()) "" else "\nNot saved: ${unsaved.joinToString()}"
+        cfg.unreadable?.let {
+            textVoiceStatus.text = it + notSaved
+            textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.error))
+            return
+        }
+        val model = cfg.effectiveVoiceTranscribe().effectiveModel()
+        val (_, source) = cfg.effectiveVoiceApiKeyWithSource()
+        when (source) {
+            VoiceApiKeySource.VOICE -> {
+                textVoiceStatus.text = "Ready: $model (dedicated Gemini key set · personal dictionary & contacts active).$notSaved"
+                textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
+            }
+            VoiceApiKeySource.AI_GEMINI -> {
+                textVoiceStatus.text = "Ready: $model (using Gemini AI API key · personal dictionary & contacts active).$notSaved"
+                textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
+            }
+            VoiceApiKeySource.IMAGE_GEMINI -> {
+                textVoiceStatus.text = "Ready: $model (using Gemini Image API key · personal dictionary & contacts active).$notSaved"
+                textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
+            }
+            VoiceApiKeySource.NONE -> {
+                textVoiceStatus.text = "Not configured. Voice dictation requires a Gemini API key (dedicated here or saved for Gemini AI / Image Output).$notSaved"
+                textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            }
+        }
+    }
+
+    private fun voiceFieldEntries() =
+        ProviderEntries(model = editVoiceModel.text.toString(), apiKey = editVoiceApiKey.text.toString())
 
     private fun setupImageGenSection() {
         imgProviderButtons.clear()
@@ -1034,6 +1180,7 @@ class SettingsActivity : AppCompatActivity() {
                 val updatedImg = currentLlmConfig.effectiveImageGen()
                 unsavedImg = unsavedImg.without(selectedImgProvider)
                 populateImageGenFields(updatedImg, selectedImgProvider)
+                renderVoiceStatus(currentLlmConfig)
                 val clearedForOrigin = prevHadKey && key.isNotEmpty() && updatedImg.effectiveApiKey(selectedImgProvider).isEmpty()
                 val notice = if (clearedForOrigin) {
                     "Saved ${selectedImgProvider.displayName} (previous API key cleared on endpoint change)"
@@ -1120,6 +1267,7 @@ class SettingsActivity : AppCompatActivity() {
                     val kept = llmConfigStore.replaceUnreadable(change(stored))
                     currentLlmConfig = llmConfigStore.load()
                     renderAiStatus(currentLlmConfig)
+                    renderVoiceStatus(currentLlmConfig)
                     renderImageGenStatus(currentLlmConfig.effectiveImageGen(), selectedImgProvider)
                     onStored()
                     Toast.makeText(this@SettingsActivity, "Old file kept as ${kept.name}", Toast.LENGTH_LONG).show()
@@ -1262,6 +1410,7 @@ class SettingsActivity : AppCompatActivity() {
 
     /** One line per section with typed entries that are not saved. */
     private fun unsavedEntries(): List<String> = listOfNotNull(
+        voiceFieldEntries().changedFrom(filledVoice).takeIf { it.isNotEmpty() }?.joinToString(prefix = "Voice dictation: "),
         aiFieldEntries().changedFrom(filledAi).takeIf { it.isNotEmpty() }?.joinToString(prefix = "AI writing: "),
         unsavedImg.byProvider.keys.takeIf { it.isNotEmpty() }?.joinToString(prefix = "AI images: ") { it.displayName },
     )
@@ -1920,6 +2069,7 @@ class SettingsActivity : AppCompatActivity() {
     /** Scrolls to the part of the page that the intent names, if any. */
     private fun showRequestedSection() {
         val header = when {
+            intent.getBooleanExtra(EXTRA_FOCUS_VOICE, false) -> R.id.textVoiceSectionHeader
             intent.getBooleanExtra(EXTRA_FOCUS_IMAGE_GEN, false) -> R.id.textImageGenSectionHeader
             intent.getBooleanExtra(EXTRA_FOCUS_AI, false) -> R.id.textAiSectionHeader
             else -> return
@@ -1934,7 +2084,7 @@ class SettingsActivity : AppCompatActivity() {
         if (granted) {
             Toast.makeText(
                 this,
-                "The phone's speech recognizer has no microphone permission",
+                "Microphone permission is already granted.",
                 Toast.LENGTH_LONG,
             ).show()
             return
@@ -1989,6 +2139,7 @@ class SettingsActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_FOCUS_AI = "focus_ai_section"
+        const val EXTRA_FOCUS_VOICE = "focus_voice_section"
         const val EXTRA_FOCUS_IMAGE_GEN = "focus_image_gen_section"
         const val EXTRA_REQUEST_MIC_PERMISSION = "request_mic_permission"
         private const val REQ_RECORD_AUDIO = 4101
@@ -1996,6 +2147,7 @@ class SettingsActivity : AppCompatActivity() {
         private const val STATE_SELECTED_IMG_PROVIDER = "selected_img_provider"
         private const val STATE_UNSAVED_IMG = "unsaved_img_entries"
         private const val STATE_FILLED_AI = "filled_ai_entries"
+        private const val STATE_FILLED_VOICE = "filled_voice_entries"
         private const val STATE_AI_KEY_ORIGIN = "ai_key_origin"
         private const val SAMPLE_TEXT =
             "teh obstreperous cat went to thequick store in japanese and was obstreperous  today to commence."

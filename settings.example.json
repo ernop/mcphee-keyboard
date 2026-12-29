@@ -46,6 +46,11 @@
       "defaultMode": "replace"
     }
   ],
+  "voiceTranscribe": {
+    "apiKey": "",
+    "model": "gemini-transcribe-live-1",
+    "languageCodes": ["en-US"]
+  },
   "imageGen": {
     "activeProvider": "GOOGLE_GEMINI",
     "modelsByProvider": {

@@ -1,13 +1,5 @@
 package com.fuseki.mcpheekeyboard.voice
 
-import android.os.Build
-import android.os.Bundle
-import android.os.Parcelable
-import android.speech.AlternativeSpans
-import android.speech.RecognitionPart
-import android.speech.SpeechRecognizer
-import android.util.Log
-import androidx.annotation.RequiresApi
 import com.fuseki.mcpheekeyboard.mcphee.McpheeNativeBridge
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
 
@@ -33,8 +25,7 @@ internal data class HeardSpeech(
     /** One for each word of [text]. The times count from when the microphone opened. */
     val words: List<HeardWord>,
     /**
-     * For each stretch that could also be read another way, how many other ways. Null when the recognizer does not say:
-     * Google's leaves this out both when there are none and when it does not look for them.
+     * For each stretch that could also be read another way, how many other ways. Null when the recognizer does not say.
      */
     val otherReadings: List<Int>?,
 )
@@ -83,29 +74,3 @@ private fun bareWord(word: String): String = word.filter(Char::isLetterOrDigit).
 /** Whether this reading is the one that [text] already has. */
 private fun String.standsAt(stretch: HeardStretch, text: String): Boolean =
     length == stretch.end - stretch.start && text.startsWith(this, stretch.start)
-
-/** Everything a final or segment result says. Before Android 14 that is its text. */
-internal fun heardIn(results: Bundle?): HeardSpeech? {
-    val texts = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-    if (results == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return heardSpeech(texts, emptyList(), null)
-    val parts = results.getParcelableArrayList(SpeechRecognizer.RECOGNITION_PARTS, RecognitionPart::class.java).orEmpty()
-    return heardSpeech(texts, parts.map { HeardPart(it.formattedText ?: it.rawText, it.confidenceLevel, it.timestampMillis) }, stretchesIn(results))
-}
-
-/** Android documents [AlternativeSpans]. Google's recognizer on the phone sends a Bundle in place of each. */
-@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-private fun stretchesIn(results: Bundle): List<List<HeardStretch>>? {
-    val ofEachText = results.getParcelableArrayList(SpeechRecognizer.RESULTS_ALTERNATIVES, Parcelable::class.java) ?: return null
-    return ofEachText.map { stretches ->
-        when (stretches) {
-            is AlternativeSpans -> stretches.spans.map { HeardStretch(it.startPosition, it.endPosition, it.alternatives) }
-            is Bundle -> stretches.getParcelableArrayList("alternative_spans", Bundle::class.java).orEmpty().map {
-                HeardStretch(it.getInt("start"), it.getInt("end"), it.getStringArrayList("alternatives").orEmpty())
-            }
-            else -> {
-                Log.e("VoiceDictation", "VOICE_ALTERNATIVES_UNKNOWN type=${stretches.javaClass.name}")
-                return null
-            }
-        }
-    }
-}

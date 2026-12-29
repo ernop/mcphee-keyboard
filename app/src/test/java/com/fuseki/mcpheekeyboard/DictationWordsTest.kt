@@ -156,13 +156,31 @@ class DictationWordsTest {
     }
 
     @Test
-    fun onlyWordsOfTheUsersOwnTextsComeFromTheContacts() {
-        val contacts = PersonalKnowledgeSnapshot(contactNames = mapOf("marzolin" to "Marzolin", "drelmo" to "Drelmo"))
-        assertEquals(DictationWords(), pick(knowledge = contacts))
-        val typedOften = PersonalTypingModel.Builder { true }.apply { addThreeUses("marzolin") }.build()
-        assertTrue("marzolin" in typedOften.wordsOfSeveralTexts)
-        assertEquals("known only as a contact's name", emptyList<String>(), pick(knowledge = contacts, model = typedOften).list)
-        assertEquals("written here", listOf("marzolin"), pick(before = "see marzolin", knowledge = contacts).list)
+    fun syncedContactNamesAreIncludedWithCanonicalCaseAndPriorityAfterLearnedWords() {
+        val contacts = PersonalKnowledgeSnapshot(
+            customWords = mapOf("snorvax" to "Snorvax"),
+            contactNames = mapOf("marzolin" to "Marzolin", "drelmo" to "Drelmo", "mark" to "Mark"),
+            ignoredWords = setOf("drelmo"),
+        )
+        // Synced unusual contact names are included after saved/learned words; ordinary names ("Mark") and ignored names stay out.
+        val fromContactsOnly = pick(knowledge = contacts)
+        assertEquals(listOf("Snorvax", "Marzolin"), fromContactsOnly.list)
+        assertEquals(WordSources(saved = 2), fromContactsOnly.sources)
+
+        // A contact name typed across 3+ texts is prioritized in the learned tier with its contact capitalization.
+        val typedOften = PersonalTypingModel.Builder { true }.apply { addThreeUses("marzolin"); addThreeUses("korvel") }.build()
+        val withLearned = pick(
+            knowledge = PersonalKnowledgeSnapshot(contactNames = mapOf("marzolin" to "Marzolin", "portner" to "Portner")),
+            model = typedOften,
+        )
+        assertEquals(listOf("korvel", "Marzolin", "Portner"), withLearned.list)
+        assertEquals(WordSources(saved = 1, learned = 2), withLearned.sources)
+
+        // When written lowercase in the field, the canonical contact capitalization is preserved.
+        assertEquals(
+            listOf("Marzolin"),
+            pick(before = "see marzolin", knowledge = PersonalKnowledgeSnapshot(contactNames = mapOf("marzolin" to "Marzolin"))).list,
+        )
     }
 
     @Test

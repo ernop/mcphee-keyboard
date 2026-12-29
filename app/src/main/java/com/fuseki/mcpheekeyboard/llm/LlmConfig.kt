@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard.llm
 import android.content.Context
 import android.util.Log
 import com.fuseki.mcpheekeyboard.image.ImageGenConfig
+import com.fuseki.mcpheekeyboard.image.ImageProvider
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.encodeToString
@@ -40,6 +41,30 @@ enum class LlmWireFormat {
 }
 
 @Serializable
+data class VoiceTranscribeConfig(
+    val apiKey: String = "",
+    val model: String = DEFAULT_MODEL,
+    val languageCodes: List<String> = DEFAULT_LANGUAGE_CODES,
+) {
+    fun effectiveModel(): String = model.trim().ifEmpty { DEFAULT_MODEL }
+
+    fun effectiveLanguageCodes(): List<String> =
+        languageCodes.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    companion object {
+        const val DEFAULT_MODEL = "gemini-transcribe-live-1"
+        val DEFAULT_LANGUAGE_CODES: List<String> = listOf("en-US")
+    }
+}
+
+enum class VoiceApiKeySource {
+    NONE,
+    VOICE,
+    AI_GEMINI,
+    IMAGE_GEMINI,
+}
+
+@Serializable
 data class LlmConfig(
     val endpointUrl: String = "",
     val model: String = "",
@@ -49,10 +74,37 @@ data class LlmConfig(
     val wireFormat: LlmWireFormat = LlmWireFormat.OPENAI_CHAT,
     val actions: List<LlmAction>? = null,
     val imageGen: ImageGenConfig? = null,
+    val voiceTranscribe: VoiceTranscribeConfig? = null,
     /** Says what is wrong when the stored settings could not be read. This config is then empty. */
     @Transient val unreadable: String? = null,
 ) {
     fun effectiveImageGen(): ImageGenConfig = imageGen ?: ImageGenConfig()
+    fun effectiveVoiceTranscribe(): VoiceTranscribeConfig = voiceTranscribe ?: VoiceTranscribeConfig()
+
+    /**
+     * Resolves the Gemini API key for voice dictation and its source: dedicated `voiceTranscribe.apiKey`
+     * first, else a Gemini API key already saved for AI writing or Gemini image generation.
+     */
+    fun effectiveVoiceApiKeyWithSource(): Pair<String, VoiceApiKeySource> {
+        val dedicated = voiceTranscribe?.apiKey?.trim().orEmpty()
+        if (dedicated.isNotEmpty()) return dedicated to VoiceApiKeySource.VOICE
+
+        val geminiOrigin = originOf(PRESET_GEMINI_URL)
+        val aiByOrigin = geminiOrigin?.let { apiKeysByOrigin[it]?.trim().orEmpty() }.orEmpty()
+        if (aiByOrigin.isNotEmpty()) return aiByOrigin to VoiceApiKeySource.AI_GEMINI
+        if (originOf(endpointUrl) == geminiOrigin) {
+            val aiCurrent = effectiveApiKeyForCurrentOrigin()
+            if (aiCurrent.isNotEmpty()) return aiCurrent to VoiceApiKeySource.AI_GEMINI
+        }
+
+        val imageGemini = effectiveImageGen().effectiveApiKey(ImageProvider.GOOGLE_GEMINI).trim()
+        if (imageGemini.isNotEmpty()) return imageGemini to VoiceApiKeySource.IMAGE_GEMINI
+
+        return "" to VoiceApiKeySource.NONE
+    }
+
+    fun effectiveVoiceApiKey(): String = effectiveVoiceApiKeyWithSource().first
+
     val isConfigured: Boolean
         get() = endpointUrl.trim().isNotEmpty() && model.trim().isNotEmpty()
 

@@ -3,6 +3,8 @@ package com.fuseki.mcpheekeyboard
 import com.fuseki.mcpheekeyboard.image.ImageProvider
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
 import com.fuseki.mcpheekeyboard.llm.LlmConfigStore
+import com.fuseki.mcpheekeyboard.llm.VoiceApiKeySource
+import com.fuseki.mcpheekeyboard.llm.VoiceTranscribeConfig
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -150,6 +152,35 @@ class LlmConfigStoreTest {
             .substringAfter("override fun onResume()").substringBefore("\n    }\n")
         assertTrue("if (aiFieldEntries() == filledAi) populateAiFields(currentLlmConfig)" in resume)
         assertTrue("else renderAiStatus(currentLlmConfig)" in resume)
+    }
+
+    @Test
+    fun voiceTranscribeConfigPersistsAndReusesSavedGeminiKeyWhenDedicatedKeyIsBlank() {
+        val empty = LlmConfig()
+        assertEquals("" to VoiceApiKeySource.NONE, empty.effectiveVoiceApiKeyWithSource())
+        assertEquals(VoiceTranscribeConfig.DEFAULT_MODEL, empty.effectiveVoiceTranscribe().effectiveModel())
+
+        val fromImage = empty.copy(
+            imageGen = empty.effectiveImageGen().withProviderSettings(
+                provider = ImageProvider.GOOGLE_GEMINI,
+                model = ImageProvider.GOOGLE_GEMINI.defaultModel,
+                endpointUrl = ImageProvider.GOOGLE_GEMINI.defaultEndpointUrl,
+                apiKey = "img-gemini-key",
+            ),
+        )
+        assertEquals("img-gemini-key" to VoiceApiKeySource.IMAGE_GEMINI, fromImage.effectiveVoiceApiKeyWithSource())
+
+        val fromAi = fromImage.copy(endpointUrl = LlmConfig.PRESET_GEMINI_URL, model = LlmConfig.PRESET_GEMINI_MODEL)
+            .withApiKeyForCurrentOrigin("ai-gemini-key")
+        assertEquals("ai-gemini-key" to VoiceApiKeySource.AI_GEMINI, fromAi.effectiveVoiceApiKeyWithSource())
+
+        val dedicated = fromAi.copy(voiceTranscribe = VoiceTranscribeConfig(apiKey = "voice-gemini-key", model = "gemini-transcribe-live-1"))
+        assertEquals("voice-gemini-key" to VoiceApiKeySource.VOICE, dedicated.effectiveVoiceApiKeyWithSource())
+
+        assertTrue(store.save(dedicated))
+        val reloaded = store.load()
+        assertEquals("voice-gemini-key", reloaded.effectiveVoiceApiKey())
+        assertEquals("gemini-transcribe-live-1", reloaded.effectiveVoiceTranscribe().effectiveModel())
     }
 
     private companion object {

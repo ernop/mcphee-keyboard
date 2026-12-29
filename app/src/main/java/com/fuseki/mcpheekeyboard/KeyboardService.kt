@@ -700,6 +700,7 @@ class KeyboardService :
         }
         voiceController = VoiceDictationController(
             context = this,
+            configProvider = ::voiceLlmConfig,
             isOrdinaryWord = ::isOrdinaryDictatedWord,
             isContentWithheld = ::isContentWithheld,
             dictationWords = ::dictationWords,
@@ -729,6 +730,8 @@ class KeyboardService :
                     recordUiTelemetry("voice_dictation", "error", outcome = "error", errorCode = errorCode)
                     if (errorCode == "VOICE_PERMISSION") {
                         launchMicPermissionRequest()
+                    } else if (errorCode == "VOICE_API_KEY_MISSING") {
+                        launchVoiceSettings()
                     }
                     // An open deck states the error itself, for as long as it lasts.
                     if (voiceDeckMode() != VoiceDeckMode.DECK) showTransientNotice(userMessage)
@@ -4102,6 +4105,19 @@ class KeyboardService :
             launchMicPermissionRequest()
             return
         }
+        reloadLlmConfig()
+        latestLlmConfig.unreadable?.let { unreadable ->
+            recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "VOICE_CONFIG_UNREADABLE")
+            showTransientNotice(unreadable)
+            launchVoiceSettings()
+            return
+        }
+        if (!vc.hasApiKey()) {
+            recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "VOICE_API_KEY_MISSING")
+            showTransientNotice("Gemini API key needed for voice dictation")
+            launchVoiceSettings()
+            return
+        }
         val ic = currentInputConnection ?: run {
             recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "NO_INPUT_CONNECTION")
             showTransientNotice("No active text field")
@@ -4211,6 +4227,27 @@ class KeyboardService :
         if (voiceController?.showPast(voiceDraftStore.past) == true) {
             recordUiTelemetry("voice_dictation", "show_last")
         }
+    }
+
+    private fun voiceLlmConfig(): LlmConfig {
+        reloadLlmConfig()
+        return latestLlmConfig
+    }
+
+    private fun launchVoiceSettings() {
+        if (!isUserUnlocked()) return
+        val intent = Intent(this, SettingsActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP,
+            )
+            putExtra(SettingsActivity.EXTRA_FOCUS_VOICE, true)
+        }
+        runCatching { startActivity(intent) }
+            .onFailure { err ->
+                Log.e(TAG, "VOICE_SETTINGS_LAUNCH_FAILED err=${err.javaClass.simpleName}")
+            }
     }
 
     private fun launchMicPermissionRequest() {

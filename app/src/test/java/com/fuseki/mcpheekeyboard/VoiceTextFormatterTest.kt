@@ -1,9 +1,9 @@
 package com.fuseki.mcpheekeyboard
 
-import android.speech.SpeechRecognizer
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.voice.HeardWord
 import com.fuseki.mcpheekeyboard.voice.VoiceDraft
+import com.fuseki.mcpheekeyboard.voice.VoiceError
 import com.fuseki.mcpheekeyboard.voice.VoiceSegment
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
 import org.junit.Assert.assertEquals
@@ -125,17 +125,19 @@ class VoiceTextFormatterTest {
     }
 
     @Test
-    fun mapsSpeechRecognizerErrorsToStructuredCodes() {
-        val (permCode, permMsg) = VoiceTextFormatter.describeError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
-        assertEquals("VOICE_PERMISSION", permCode)
-        assertTrue(permMsg.contains("permission", ignoreCase = true))
+    fun voiceErrorsCarryStructuredCodesAndMessages() {
+        assertEquals("VOICE_PERMISSION", VoiceError.PERMISSION.code)
+        assertTrue(VoiceError.PERMISSION.userMessage.contains("permission", ignoreCase = true))
 
-        val (noMatchCode, _) = VoiceTextFormatter.describeError(SpeechRecognizer.ERROR_NO_MATCH)
-        assertEquals("VOICE_NO_MATCH", noMatchCode)
+        assertEquals("VOICE_API_KEY_MISSING", VoiceError.API_KEY_MISSING.code)
+        assertTrue(VoiceError.API_KEY_MISSING.userMessage.contains("API key", ignoreCase = true))
 
-        val (packCode, packMsg) = VoiceTextFormatter.describeError(13)
-        assertEquals("VOICE_LANGUAGE_UNAVAILABLE", packCode)
-        assertTrue(packMsg.contains("voice pack", ignoreCase = true))
+        assertEquals("VOICE_AUTH_FAILED", VoiceError.AUTH_FAILED.code)
+        assertEquals("VOICE_RATE_LIMITED", VoiceError.RATE_LIMITED.code)
+        assertEquals("VOICE_NO_MATCH", VoiceError.NO_MATCH.code)
+        assertTrue(VoiceError.NO_MATCH.isSilence)
+        assertTrue(VoiceError.TIMEOUT.isSilence)
+        assertFalse(VoiceError.NETWORK.isSilence)
     }
 
     @Test
@@ -251,15 +253,5 @@ class VoiceTextFormatterTest {
             selectionEnd = 64,
         )!!
         assertEquals(TextEditPlanner.VoiceTargetVerification.Verified, TextEditPlanner.verifyVoiceCommitTarget(longAnchor, longLive))
-    }
-
-    @Test
-    fun errorCodes10Through15MapToOfficialAndroidSpeechConstants() {
-        assertEquals("VOICE_TOO_MANY_REQUESTS", VoiceTextFormatter.describeError(10).first)
-        assertEquals("VOICE_SERVER_DISCONNECTED", VoiceTextFormatter.describeError(11).first)
-        assertEquals("VOICE_LANGUAGE_NOT_SUPPORTED", VoiceTextFormatter.describeError(12).first)
-        assertEquals("VOICE_LANGUAGE_UNAVAILABLE", VoiceTextFormatter.describeError(13).first)
-        assertEquals("VOICE_CANNOT_CHECK_SUPPORT", VoiceTextFormatter.describeError(14).first)
-        assertEquals("VOICE_DOWNLOAD_EVENTS_UNAVAILABLE", VoiceTextFormatter.describeError(15).first)
     }
 }

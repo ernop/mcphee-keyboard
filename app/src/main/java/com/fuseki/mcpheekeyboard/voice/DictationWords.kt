@@ -23,9 +23,8 @@ data class WordSources(
 data class DictationWords(val list: List<String> = emptyList(), val sources: WordSources = WordSources())
 
 /**
- * Picks the unusual ones of the user's words. The recognizer writes ordinary words by itself, and on its list they would
- * only push others aside, also those that are a name as well. Contacts' names are left out: the recognizer is asked to look
- * those up itself ([dictationRequest]).
+ * Picks the unusual ones of the user's words for Gemini Transcribe Live's `customVocabulary`.
+ * Ordinary words stay out so they do not crowd out personal terms, mended words, or synced contact names.
  */
 internal class DictationWordPicker(
     /** Whether a word in lowercase is a common one. */
@@ -38,9 +37,9 @@ internal class DictationWordPicker(
     private val model = model.without(knowledge.removedWords)
 
     /**
-     * The list in this order: words of the dictation so far ([spoken]) and of the field's text, those nearest to the
-     * cursor first, then words put in for misheard ones, the newest first, then saved ones, then learned ones, the most
-     * used first.
+     * The list in priority order: words of the dictation so far ([spoken]) and of the field's text,
+     * those nearest to the cursor first, then words put in for misheard ones (newest first), then
+     * saved custom words, then learned words (most used first), then remaining synced contact names.
      */
     fun pick(spoken: String, textBefore: String, textAfter: String): DictationWords {
         val keys = HashSet<String>()
@@ -50,14 +49,23 @@ internal class DictationWordPicker(
             for (word in words) if (isUnusual(word) && keys.add(word.lowercase(Locale.US))) list.add(word)
             return list.size - before
         }
+        val textCount = add(wordsOf(spoken).asReversed() + wordsOf(textBefore).asReversed() + wordsOf(textAfter))
+        val mendedCount = add(model.mendedWords.map { formOf(bare(it), capitalMayBeAutomatic = true) }.filterNot(::isTypo))
+        val savedCustomCount = add(knowledge.customWords.values.toList())
+        val learnedCount = add(
+            model.wordsOfSeveralTexts.filterNot { it in knowledge.ignoredWords }
+                .map { formOf(it, capitalMayBeAutomatic = false) },
+        )
+        val savedContactsCount = add(
+            knowledge.contactNames.entries
+                .filterNot { (lower, _) -> lower in knowledge.ignoredWords || lower in knowledge.removedWords }
+                .map { it.value },
+        )
         val sources = WordSources(
-            text = add(wordsOf(spoken).asReversed() + wordsOf(textBefore).asReversed() + wordsOf(textAfter)),
-            mended = add(model.mendedWords.map { formOf(bare(it), capitalMayBeAutomatic = true) }.filterNot(::isTypo)),
-            saved = add(knowledge.customWords.values.toList()),
-            learned = add(
-                model.wordsOfSeveralTexts.filterNot { it in knowledge.contactNames || it in knowledge.ignoredWords }
-                    .map { formOf(it, capitalMayBeAutomatic = false) },
-            ),
+            text = textCount,
+            mended = mendedCount,
+            saved = savedCustomCount + savedContactsCount,
+            learned = learnedCount,
         )
         return DictationWords(list, sources)
     }
@@ -80,12 +88,13 @@ internal class DictationWordPicker(
     private fun bare(word: String): String = word.replace('\u2019', '\'').trim('\'', '-').replace(ENDING, "")
 
     /**
-     * How the user writes [word]: as saved or learned, else as it stands here with a capital of the user's own, else as the
-     * dictionary has it. All capitals, or a first one where a sentence starts, say nothing about the word.
+     * How the user writes [word]: as saved, synced contact, or learned, else as it stands here with a capital of the
+     * user's own, else as the dictionary has it. All capitals, or a first one where a sentence starts, say nothing about
+     * the word.
      */
     private fun formOf(word: String, capitalMayBeAutomatic: Boolean): String {
         val lower = word.lowercase(Locale.US)
-        (knowledge.customWords[lower] ?: model.displayForLearnedWord(lower))?.let { return it }
+        (knowledge.customWords[lower] ?: knowledge.contactNames[lower] ?: model.displayForLearnedWord(lower))?.let { return it }
         val ownCapital = word.any { it.isLowerCase() } && (hasInnerCapital(word) || (word[0].isUpperCase() && !capitalMayBeAutomatic))
         return if (ownCapital) word else dictionaryForm(lower) ?: word
     }

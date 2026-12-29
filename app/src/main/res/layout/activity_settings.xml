@@ -637,6 +637,86 @@
             android:background="@color/key_border" />
 
         <TextView
+            android:id="@+id/textVoiceSectionHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Voice Dictation (Gemini Live)"
+            android:textColor="@color/text_primary"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/textVoiceStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
+        <EditText
+            android:id="@+id/editVoiceModel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_small"
+            android:background="@color/clip_item_background"
+            android:hint="Model (default: gemini-transcribe-live-1)"
+            android:inputType="textNoSuggestions"
+            android:padding="@dimen/spacing_small"
+            android:singleLine="true"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_hint"
+            android:textSize="13sp" />
+
+        <EditText
+            android:id="@+id/editVoiceApiKey"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@color/clip_item_background"
+            android:hint="Gemini API key (blank reuses saved Gemini AI or Image key)"
+            android:inputType="textPassword|textNoSuggestions"
+            android:padding="@dimen/spacing_small"
+            android:singleLine="true"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_hint"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_small"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/buttonSaveVoice"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:backgroundTint="@color/secondary"
+                android:text="Save Voice"
+                android:textColor="@color/text_on_accent"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/buttonTestVoice"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:backgroundTint="@color/key_special_background"
+                android:text="Test"
+                android:textColor="@color/text_primary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginVertical="@dimen/spacing_large"
+            android:background="@color/key_border" />
+
+        <TextView
             android:id="@+id/textAiSectionHeader"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
