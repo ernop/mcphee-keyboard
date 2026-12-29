@@ -4,40 +4,45 @@
 
 # McPhee Keyboard
 
-An offline Android keyboard with larger keys, direct editing controls, and built-in spelling, grammar, and repetition checking (paired with [McPhee](https://github.com/ernop/mcphee)). Everything runs locally on the phone with no account or cloud sync, and nothing typed in a password field is recorded.
+An Android keyboard built around larger customizable keys, active typo and writing prompts, a personal dictionary that learns your vocabulary, and direct editing tools that help keep you from losing text.
 
 <img src="docs/screenshots/keyboard-c16a.png" width="420" alt="McPhee Keyboard showing the C16A Astra layout with 10 combined letter keys, dedicated Backspace and Delete, cursor arrows, and the editing, tools, and suggestions rows">
 
-*One of the built-in combined-letter layouts (`C16A Astra`): 10 wide letter keys in familiar QWERTY regions with optional keycap styling (even letter spacing, blue vowels, dimmed rare letters, and uppercase labels), dedicated Backspace (`⌫`) and forward Delete (`Del`), word and character arrows, and the editing, tool, and suggestion rows.*
+*`C16A Astra`, one of the built-in combined-letter layouts: 10 wide letter keys in familiar QWERTY regions, dedicated Backspace (`⌫`) and forward Delete (`Del`), word and character cursor arrows, and the editing, tools, and suggestions rows.*
 
-## Appearance & Layouts
+## Control Your Layout & Make Room on the Keys
 
-On first install, the keyboard starts on a standard QWERTY layout so you can type immediately. When you want to adjust how it looks or behaves, `KB ▾` opens a live switcher directly above the keys so you can test changes in place:
+Standard phone keyboards give rare letters like `Q`, `Z`, and `X` the same space as common letters, leaving every key cramped and leaving little room for editing controls. McPhee Keyboard starts on standard QWERTY on first install, and lets you adjust the layout live from the `KB ▾` dock whenever you want:
 
 <img src="docs/screenshots/layout-chooser.png" width="420" alt="Live layout switcher dock open above the C16A Astra keyboard">
 
-- **Choice of layouts:** Stay on classic QWERTY, use a navigation-strip or split thumb layout, or try combined-letter layouts (`C1` through `C21`, including `C16A Astra`) that trade extra keys for wider targets while keeping vowels separate and predicting the intended word as you type.
-- **Adjustable header and height:** Choose `Compact`, `Normal`, or `Tall` key height, and hide or show the tools row, suggestions row, or number row independently. Hiding tools and suggestions leaves the fixed editing row and a slim `KB ▾` strip.
-- **Readable combined keys:** Every letter on a board renders at one uniform size without dot separators. Long-pressing a combined key shows only the letters printed on that key in the exact same order. Optional visual aids let you space letters out inside each key, highlight vowels in blue, dim rare letters, use uppercase keycaps, or sort letters alphabetically inside each key.
+- **Combine letters for wider targets and fewer typos:** Stay on classic QWERTY, or switch to combined-letter layouts (`C1` through `C21`, including `C16A Astra`) that group compatible letters onto wider keys while predicting the intended word as you type.
+- **Use the saved space for editing keys:** Combining rare letters opens room for larger `Backspace` and forward `Del` keys, dedicated character (`←` / `→`) and word (`◀W` / `W▶`) arrows, and top editing controls.
+- **Keep multi-letter keys readable:** Every letter renders at one uniform size without dot separators, and long-pressing a combined key shows only the letters printed on it in the same order. Optional keycap aids add even letter spacing, blue vowels, dimmed rare letters, uppercase labels, or alphabetical letter order.
+- **Adapt to your thumbs and screen:** Optional touch calibration adjusts tap targets to where your thumbs actually land over time. Choose `Compact`, `Normal`, or `Tall` height, and toggle the tools, suggestions, or number row independently.
 
 <img src="docs/screenshots/keyboard-minimal-styled.png" width="420" alt="Minimal C16A Astra layout with tools and suggestions rows hidden, leaving the fixed editing row and slim layout strip">
 
-*The same `C16A Astra` keyboard configured minimally: tools and suggestions rows hidden, leaving the fixed editing row and slim `KB ▾` strip.*
+*`C16A Astra` with the tools and suggestions rows hidden, leaving the fixed editing row and a slim `KB ▾` strip.*
 
-## Typing, Navigation & Editing
+## Catch Typos Instead of Letting Them Go
 
-The editing row keeps **Copy All · All · Copy · Paste · Cut · Undo · Clear** in fixed positions. Unavailable commands stay dimmed. **All** selects the field. **Copy** and **Cut** require selected text. **Clear** leaves the clipboard and clipboard history alone. **Undo** gives the cleared text back until something else is typed or pasted or another field starts; private fields have no Undo. Password fields disable the row.
+Most phone keyboards only suggest while you are on the current word and leave earlier mistakes alone once you press Space. Paired with [McPhee](https://github.com/ernop/mcphee), the keyboard checks the whole text field as you write and prompts you when something looks wrong:
 
-- **Typing and touch adaptation:** Offline word prediction and autocorrect, optional glide typing across keys, and optional touch calibration that adapts tap targets to where your thumbs actually land over time.
-- **Direct cursor and delete controls:** Character (`←` / `→`) and word-jumping (`◀W` / `W▶`) arrows, horizontal Spacebar drag to move the cursor, bidirectional slideable Backspace (drag left across the ruler track to mark words backward, slide right to un-mark or cancel at the right edge, and release to delete), single-tap word delete (`✕w`), plus a dedicated navigation pad with sticky text selection.
-- **Voice dictation:** Built-in speech input (`🎤`) displays live spoken text across the suggestions bar before inserting it.
+- **Visible prompts and one-tap fixes:** Missed typos, missing or extra spaces, capitalization mistakes, and grammar errors show a count indicator (`! 1`) and offer one-tap fixes in the bar. Repeated words are highlighted so you can jump between them instead of being rewritten automatically.
+- **Context-aware rules:** Uses casual rules in messaging apps and normal or formal rules elsewhere (configurable per app), and can also act as Android's system spell checker for inline underlines.
+- **Personal dictionary that learns:** Learns the words, names, and spellings you actually use. You can save words, protect a reverted word from future autocorrect, or add a preference rule from the suggestions bar instead of undoing the same correction repeatedly.
 
-## Proofreading & Writing Tools
+## Edit Directly & Avoid Losing Text
 
-- **Offline spelling, grammar, and repetition checks:** Catches typos, missing or extra spaces, capitalization mistakes, and grammar issues in any app, with one-tap fixes, undo, and a personal dictionary. Repeated words are highlighted so you can jump between them rather than rewritten automatically. Uses casual rules in messaging apps and normal or formal rules elsewhere (configurable per app), and can also serve as Android's system spell checker for inline underlines.
-- **Full-screen Writer mode:** A toolbar button (or Android's Share menu) opens a full-screen review editor with issue and word-origin highlighting, plus an optional local writing archive (off by default, exportable to Markdown).
-- **Clipboard history and saved phrases:** Local searchable history for copied text and images with pinning, plus reusable saved phrases with shortcut triggers.
-- **Handwritten cards and optional AI tools:** Converts text offline into handwritten-style PNG cards for chats or notes. Optional AI rewrite and cloud image tools stay off unless you add your own API key in Settings.
+- **Fixed editing row:** **Copy All · All · Copy · Paste · Cut · Undo · Clear** stay in fixed positions across apps (unavailable buttons stay dimmed; password fields disable the row). `Clear` leaves the clipboard alone and keeps `Undo` available until new text is entered or you switch fields.
+- **Reversible Backspace slider:** Drag left from `⌫` to open a full-row ruler that marks words backward; slide right to un-mark words you want to keep (or return to the right edge to cancel), then release to delete with one-tap `Undo`. Single-tap `✕w`, Spacebar cursor dragging, and a sticky-selection navigation pad are also built in.
+- **Clipboard history and saved phrases:** Searchable local history for copied text and images with pinning, plus reusable saved phrases with shortcut triggers.
+- **Recoverable dictation and Writer mode:** Voice dictation (`🎤`) buffers live spoken text across the bar so you can review it before inserting and recover recent drafts if interrupted. A full-screen Writer view highlights issues across longer drafts and includes an optional local writing archive (off by default, exportable to Markdown) so longer text is not lost when an app resets.
+
+## Local by Default
+
+Word prediction, proofreading, touch calibration, clipboard history, and handwritten PNG card export all run locally on the phone with no account or cloud sync. Nothing typed in password fields is recorded. Optional AI rewrite and cloud image tools stay off unless you enter your own API key in Settings.
 
 ## Building From Source
 
