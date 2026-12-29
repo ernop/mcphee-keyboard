@@ -5,31 +5,22 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The text a Clear took out is nowhere else, so its Undo ends only when something else fills the field or another field starts. */
+/**
+ * Per-field multi-step Undo wiring: every normal edit captures waypoints instead of erasing
+ * history, sensitive fields wipe all history at once, and field switches isolate Undo cleanly.
+ */
 class ClearUndoWiringTest {
 
-    private fun functionsWith(call: String) = ServiceSource.functions.filterValues { call in it }.keys - "discardUndo"
+    private fun functionsWith(call: String) = ServiceSource.functions.filterValues { call in it }.keys
 
-    /** Each of these changes a word, so the field is not blank, puts in a private clip or saw the field in use; none waits for a time. */
     @Test
-    fun whatEndsTheUndoOfAClearAtOnce() {
-        assertEquals(
-            setOf(
-                "handleBoundaryCommit", "tryCommitPunctuationWithAutoSpaceRetract", "onActiveSuggestionClicked", "onCrossSpaceMergeClicked",
-                "onCapitalizeActiveWord", "onPersonalSnippetClicked", "onPhraseShortcutClicked", "revertAutoCorrectState", "handleWordDelete",
-                // A paste the app has taken.
-                "onEditCommand",
-                "markSensitivePasteForCurrentField",
-                // A read shows the field in use again.
-                "runSuggestionRefresh",
-            ),
-            functionsWith("discardUndo()"),
-        )
+    fun onlySensitivePasteWipesHistoryAndOutlivedClearExpiresOnlyTopClear() {
+        assertEquals(setOf("markSensitivePasteForCurrentField"), functionsWith("editSession.clearSensitive()"))
+        assertEquals(setOf("runSuggestionRefresh"), functionsWith("editSession.expireTopClear()"))
     }
 
-    /** What the app did not take has put nothing in the blank field. */
     @Test
-    fun aWriteEndsTheUndoOfAClearOnceTheAppHasTakenIt() {
+    fun everyWriteUpdatesTheUndoSessionOnceTheAppHasTakenIt() {
         val writes = mapOf(
             // Typed marks, spaces and clips; the letters of a word; Enter without a changed word.
             "commitTextWithUndoClear" to listOf("ic.commitText(", "also(::onTextPutIn)"),
@@ -39,7 +30,7 @@ class ClearUndoWiringTest {
             "onNextWordClicked" to listOf("replaceAroundCaretVerified(", "onWritten(committed)"),
             "commitVoiceDictation" to listOf("judgeVoiceInsert(", "onWritten(outcome.editorAccepted)", "setUndoRecord("),
             "onTextPutIn" to listOf("onWritten(accepted)"),
-            "onWritten" to listOf("editSession.afterWrite(accepted)"),
+            "onWritten" to listOf("editSession.afterWrite(accepted"),
         )
         for ((name, steps) in writes) {
             val places = steps.map(ServiceSource.function(name)::indexOf)
@@ -56,14 +47,19 @@ class ClearUndoWiringTest {
         assertTrue("proven = result.outcome == Rewrite.APPLIED" in ServiceSource.function("rememberWriterReturn"))
     }
 
-    /** In a blank field these change nothing: they end the Undo of an edit, not that of a Clear. */
     @Test
-    fun backspaceAndCaretMovesLeaveTheUndoOfAClear() {
-        val editOnly = functionsWith("editSession.forgetEdit()")
-        for (name in listOf("handleDelete", "handleForwardDelete", "prepareForCaretMove")) assertTrue(name, name in editOnly)
-        val edit = ServiceSource.function("onEditCommand")
-        assertTrue("a paste the app refused", "if (command == EditCommand.PASTE && outcome == EditOutcome.DISPATCHED) discardUndo()" in edit)
-        assertTrue("an Undo that failed", "editSession.afterUndo(outcome)" in ServiceSource.function("undoCurrent"))
+    fun editingPathsCaptureWaypointsAndCaretMovesBreakCoalescingWithoutWipingHistory() {
+        for (name in listOf("typeText", "handleBoundaryCommit", "handleDelete", "handleForwardDelete", "onSwipeGesture", "onActiveSuggestionClicked", "onCapitalizeActiveWord", "onNextWordClicked", "onPersonalSnippetClicked", "onPhraseShortcutClicked", "onCrossSpaceMergeClicked", "onInsertPhrase", "pasteClipContent", "tryCommitPunctuationWithAutoSpaceRetract", "handleWordDelete")) {
+            val body = ServiceSource.function(name)
+            assertTrue("$name captures undo waypoint", "captureWaypointIfNeeded(" in body || "captureDeleteWaypointIfNeeded(" in body)
+        }
+        val boundary = ServiceSource.function("handleBoundaryCommit")
+        assertTrue("sentence waypoint", "capturePostEditWaypoint(ic, reason = \"sentence\")" in boundary)
+        assertTrue("newline waypoint", "capturePostEditWaypoint(ic, reason = \"newline\")" in boundary)
+        for (name in listOf("prepareForCaretMove", "onJumpWordEnd", "onUpdateSelection")) {
+            assertTrue("$name calls onCaretMoved", "editSession.onCaretMoved()" in ServiceSource.function(name))
+        }
+        assertTrue("undoCurrent calls afterUndo", "editSession.afterUndo(outcome" in ServiceSource.function("undoCurrent"))
     }
 
     /** An app can restart input right after a Clear, and a hidden keyboard comes back to the same field. */

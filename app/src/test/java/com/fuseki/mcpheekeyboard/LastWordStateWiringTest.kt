@@ -65,6 +65,6 @@ class LastWordStateWiringTest {
     @Test
     fun theUndoRowNamesTheEditThatIsUndone() {
         val body = ServiceSource.function("onEditCommand")
-        assertTrue(Regex("""editSession\.undo != null -> editSession\.operationId\n\s*else -> lastAutoCorrectState\?\.operationId""").containsMatchIn(body))
+        assertTrue(Regex("""lastAutoCorrectState != null -> lastAutoCorrectState\?\.operationId\n\s*else -> editSession\.operationId""").containsMatchIn(body))
     }
 }

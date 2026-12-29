@@ -27,62 +27,310 @@ internal enum class Rewrite { MATCHES, DECLINED, APPLIED, INCOMPLETE, CHANGED, R
 
 internal data class RewriteResult(val outcome: Rewrite, val undo: UndoRecord? = null)
 
+/** Current continuous editing mode used to coalesce typing and delete runs into clean undo waypoints. */
+internal enum class EditActivity {
+    IDLE,
+    TYPING,
+    BACKSPACE,
+    FORWARD_DELETE,
+}
+
 /**
- * Each input start (including a restart in the same browser view) owns a new session, so no edit under
- * way reaches past it. The Undo of a Clear lasts longer than that of an edit: its text is nowhere else,
- * and it goes back only into a blank field.
+ * One checkpoint in a field's multi-step undo history.
+ *
+ * - An [exact] entry comes from a planned replacement or Clear ([UndoRecord]) whose expected
+ *   post-edit text is known (and for Clear, restores only into a blank field).
+ * - A waypoint entry ([exact] == null) holds a snapshot captured at an editing boundary
+ *   (initial text, sentence end, newline, pause, cursor jump, delete run, selection edit, Cut/Paste).
+ */
+internal data class UndoEntry(
+    val text: String,
+    val caretStart: Int,
+    val caretEnd: Int,
+    val baseOffset: Int = 0,
+    val operationId: String? = null,
+    val exact: UndoRecord? = null,
+    val reason: String = "",
+) {
+    val isFullFieldClear: Boolean get() = exact?.isFullFieldClear == true
+}
+
+/** Resolved undo target ready for [FieldEditing.undo], together with how many stack entries it consumes. */
+internal data class ResolvedUndo(
+    val record: UndoRecord,
+    val popCount: Int,
+    val operationId: String?,
+)
+
+/**
+ * Per-field undo history and edit-session token. Each input start on a different field clears the
+ * stack so Undo can never cross fields; same-field restarts (such as Gmail after Clear or hiding
+ * and reopening the keyboard) preserve the stack. Sensitive or password fields never store history.
  */
 internal class EditSession(private val connection: () -> InputConnection?) {
     private var identity = Any()
     private var owner: InputConnection? = null
-    private var record: UndoRecord? = null
-    private var id: String? = null
-    val undo get() = record?.takeIf { owner === connection() }
-    val operationId get() = if (undo != null) id else null
+    private val history = ArrayDeque<UndoEntry>()
+    private var dirtySinceTop: Boolean = false
+    private var activity: EditActivity = EditActivity.IDLE
+    private var lastEditMs: Long = 0L
 
-    /** [proven]: the field was read as the edit left it. No other edit's record takes the place of a Clear's. */
-    fun remember(record: UndoRecord?, id: String?, sensitive: Boolean, proven: Boolean = true) {
-        if (!proven && undo?.isFullFieldClear == true) return
-        owner = if (sensitive || record == null) null else connection()
-        this.record = if (owner != null) record else null
-        this.id = if (owner != null) id else null
+    private val isOwned: Boolean get() = owner != null && owner === connection()
+
+    val hasUndo: Boolean
+        get() = isOwned && (history.size >= 2 || (history.size == 1 && (dirtySinceTop || history.last().exact != null)))
+
+    val topEntry: UndoEntry? get() = if (hasUndo) history.lastOrNull() else null
+
+    val undo: UndoRecord? get() = topEntry?.exact
+
+    val operationId: String? get() = topEntry?.operationId
+
+    val depth: Int get() = if (isOwned) history.size else 0
+
+    /**
+     * Records an exact planned edit or Clear. [proven]: the field was read as the edit left it;
+     * an unconfirmed write never replaces a Clear's Undo on top. Sensitive fields wipe all history.
+     */
+    fun remember(
+        record: UndoRecord?,
+        id: String?,
+        sensitive: Boolean,
+        proven: Boolean = true,
+        nowMs: Long = 0L,
+    ) {
+        if (sensitive) {
+            clearSensitive()
+            return
+        }
+        if (record == null) return
+        if (!proven && history.lastOrNull()?.isFullFieldClear == true) return
+        val conn = connection() ?: return
+        if (owner !== conn) {
+            history.clear()
+            owner = conn
+        }
+        val entry = UndoEntry(
+            text = record.textBefore,
+            caretStart = record.restoreCaretStart,
+            caretEnd = record.restoreCaretEnd,
+            baseOffset = record.baseOffset,
+            operationId = id,
+            exact = record,
+            reason = if (record.isFullFieldClear) "clear" else "edit",
+        )
+        val prev = history.lastOrNull()
+        if (prev != null && !entry.isFullFieldClear && !prev.isFullFieldClear &&
+            prev.text == entry.text && prev.baseOffset == entry.baseOffset
+        ) {
+            history.removeLast()
+        }
+        history.addLast(entry)
+        dirtySinceTop = true
+        activity = EditActivity.IDLE
+        if (nowMs > 0L) lastEditMs = nowMs
     }
 
     /**
-     * [sameField]: the app restarted input in this field, as Gmail is noted to do right after a Clear,
-     * or the keyboard was hidden. The connection to the field can be a new one then.
+     * Records a field snapshot waypoint. Consecutive identical snapshots (same text and base offset)
+     * are deduplicated so the stack stays clean while preserving earlier checkpoints underneath.
+     */
+    fun recordWaypoint(
+        text: String,
+        caretStart: Int,
+        caretEnd: Int,
+        baseOffset: Int = 0,
+        sensitive: Boolean,
+        reason: String = "",
+        operationId: String? = null,
+        dirtyAfter: Boolean = false,
+        nowMs: Long = 0L,
+    ) {
+        if (sensitive) {
+            clearSensitive()
+            return
+        }
+        val conn = connection() ?: return
+        if (owner !== conn) {
+            history.clear()
+            owner = conn
+            dirtySinceTop = false
+        }
+        val prev = history.lastOrNull()
+        if (prev != null && !prev.isFullFieldClear && prev.text == text && prev.baseOffset == baseOffset) {
+            if (dirtyAfter) dirtySinceTop = true
+            if (operationId != null && prev.operationId == null) {
+                history.removeLast()
+                history.addLast(prev.copy(operationId = operationId))
+            }
+        } else {
+            history.addLast(
+                UndoEntry(
+                    text = text,
+                    caretStart = caretStart,
+                    caretEnd = caretEnd,
+                    baseOffset = baseOffset,
+                    operationId = operationId,
+                    exact = null,
+                    reason = reason,
+                ),
+            )
+            dirtySinceTop = dirtyAfter
+        }
+        if (nowMs > 0L) lastEditMs = nowMs
+    }
+
+    /**
+     * Whether a pre-edit field snapshot should be captured before [nextActivity].
+     * Returns false during continuous typing or continuous Backspace/Del runs to avoid per-key IPC.
+     */
+    fun shouldSnapshotBefore(nextActivity: EditActivity, hasSelection: Boolean, nowMs: Long): Boolean {
+        if (!isOwned || history.isEmpty()) return true
+        if (hasSelection) return true
+        if (activity != nextActivity) return true
+        if (lastEditMs > 0L && nowMs - lastEditMs >= PAUSE_WAYPOINT_MS) return true
+        return false
+    }
+
+    /** Records an applied edit under [nextActivity] so continuous runs coalesce and Undo stays active. */
+    fun noteActivity(nextActivity: EditActivity, nowMs: Long = 0L, mutated: Boolean = true) {
+        if (mutated && isOwned && history.isNotEmpty()) {
+            dirtySinceTop = true
+        }
+        activity = nextActivity
+        if (nowMs > 0L) lastEditMs = nowMs
+    }
+
+    /** Breaks the current continuous typing/delete run without discarding prior undo history. */
+    fun onCaretMoved() {
+        activity = EditActivity.IDLE
+    }
+
+    /**
+     * [sameField]: the app restarted input in this field (as Gmail does right after Clear)
+     * or the keyboard was hidden. The connection may be new, while the same field's undo history stays.
      */
     fun begin(sameField: Boolean = false) {
         identity = Any()
-        if (sameField) forgetEdit() else forget()
-        if (record != null) owner = connection() ?: owner
+        activity = EditActivity.IDLE
+        if (!sameField) {
+            forgetAll()
+            return
+        }
+        if (history.isNotEmpty()) {
+            owner = connection() ?: owner
+        }
     }
 
-    /** After a key that puts nothing in, such as Backspace or a caret move: ends the Undo of an edit. */
-    fun forgetEdit() {
-        if (record?.isFullFieldClear != true) forget()
+    /** After text was sent to the field. Accepted writes mark the top waypoint dirty for Undo. */
+    fun afterWrite(accepted: Boolean, nowMs: Long = 0L) {
+        if (accepted && isOwned && history.isNotEmpty()) {
+            dirtySinceTop = true
+        }
+        if (accepted && nowMs > 0L) {
+            lastEditMs = nowMs
+        }
     }
 
-    /** After text was sent to the field. What the app did not take has put nothing where a Clear's text would go back. */
-    fun afterWrite(accepted: Boolean) = if (accepted) forget() else forgetEdit()
-
-    /** What an Undo that ended in [outcome] leaves to undo: all where nothing could be read, else only a Clear not yet back. */
-    fun afterUndo(outcome: EditOutcome) = when (outcome) {
-        EditOutcome.APPLIED -> forget()
-        EditOutcome.INCOMPLETE -> Unit
-        else -> forgetEdit()
+    /** Expires only an outlived Clear on top when external text appeared without going through this keyboard. */
+    fun expireTopClear() {
+        if (isOwned && history.lastOrNull()?.isFullFieldClear == true) {
+            history.removeLast()
+            if (history.isEmpty()) dirtySinceTop = false
+        }
     }
 
-    private fun forget() {
+    /** Immediately wipes all undo history when the field becomes sensitive or receives a private clip/snippet. */
+    fun clearSensitive() = forgetAll()
+
+    /**
+     * Resolves the next undoable checkpoint against the [live] field snapshot.
+     *
+     * Top waypoints that already equal [live] (for example, tapping Undo immediately after a
+     * sentence-end or newline waypoint was recorded) are skipped to reach the previous distinct state.
+     */
+    fun resolveUndo(live: EditorWindow?, packageName: String? = null): ResolvedUndo? {
+        if (!isOwned || history.isEmpty()) return null
+        val top = history.last()
+        if (top.isFullFieldClear) {
+            return ResolvedUndo(top.exact!!, popCount = 1, operationId = top.operationId)
+        }
+        if (live == null) return null
+        for (idx in history.lastIndex downTo 0) {
+            val entry = history[idx]
+            val popCount = history.size - idx
+            if (entry.isFullFieldClear) {
+                val isBlank = InputBufferBorder.scrub(live.text, packageName).isBlank()
+                if (isBlank) {
+                    return ResolvedUndo(entry.exact!!, popCount = popCount, operationId = entry.operationId)
+                }
+                if (entry.baseOffset != live.offset) return null
+                val diff = TextEditPlanner.undoRecordRestoring(
+                    beforeText = entry.text,
+                    afterText = live.text,
+                    restoreCaretStart = entry.caretStart,
+                    restoreCaretEnd = entry.caretEnd,
+                    baseOffset = live.offset,
+                ) ?: continue
+                return ResolvedUndo(diff, popCount = popCount, operationId = entry.operationId)
+            }
+            if (entry.baseOffset != live.offset) return null
+            val exact = entry.exact
+            if (exact != null && live.text.equals(exact.expectedAfterText, ignoreCase = true)) {
+                return ResolvedUndo(exact, popCount = popCount, operationId = entry.operationId)
+            }
+            if (entry.text == live.text) {
+                continue
+            }
+            val diff = TextEditPlanner.undoRecordRestoring(
+                beforeText = entry.text,
+                afterText = live.text,
+                restoreCaretStart = entry.caretStart,
+                restoreCaretEnd = entry.caretEnd,
+                baseOffset = live.offset,
+            ) ?: continue
+            return ResolvedUndo(diff, popCount = popCount, operationId = entry.operationId)
+        }
+        // Every remaining checkpoint already matches the live field; nothing left to undo.
+        history.clear()
+        dirtySinceTop = false
+        return null
+    }
+
+    /** Updates the stack after an Undo attempt ended in [outcome]. */
+    fun afterUndo(outcome: EditOutcome, popCount: Int = 1) {
+        activity = EditActivity.IDLE
+        when (outcome) {
+            EditOutcome.APPLIED -> {
+                repeat(popCount.coerceIn(0, history.size)) { history.removeLast() }
+                // Because consecutive checkpoints are distinct, the restored text differs from the next older entry.
+                dirtySinceTop = history.isNotEmpty()
+            }
+            EditOutcome.INCOMPLETE -> Unit
+            else -> {
+                if (history.lastOrNull()?.isFullFieldClear != true && history.isNotEmpty()) {
+                    history.removeLast()
+                    dirtySinceTop = history.isNotEmpty()
+                }
+            }
+        }
+    }
+
+    private fun forgetAll() {
         owner = null
-        record = null
-        id = null
+        history.clear()
+        dirtySinceTop = false
+        activity = EditActivity.IDLE
+        lastEditMs = 0L
     }
 
     fun token(): Any = identity
     fun active(token: Any): Boolean = token === identity
 
     companion object {
+        /** Idle pause duration (ms) after which resuming typing or deleting saves a new undo waypoint. */
+        const val PAUSE_WAYPOINT_MS = 3_000L
+
         /**
          * Whether a live read after Clear shows the field in use again, which ends that Clear's Undo.
          * A failed read proves nothing, and whitespace alone is what Clear can leave behind.
@@ -257,11 +505,14 @@ internal class FieldEditing(
         return FieldEditResult(outcome, undo?.takeIf { current() })
     }
 
+    /** Non-intrusive field snapshot for waypoint capture and Undo resolution. */
+    fun liveSnapshot(): EditorWindow? = border.snapshot()
+
     fun undo(record: UndoRecord): EditOutcome {
         if (sensitive || !current()) return EditOutcome.CHANGED
-        val w = if (record.isFullFieldClear) border.cleared() else border.extracted()
+        val w = if (record.isFullFieldClear) border.cleared() else border.snapshot()
         if (w == null) {
-            val shown = if (record.isFullFieldClear) border.extracted() else null
+            val shown = if (record.isFullFieldClear) border.snapshot() else null
             val refilled = shown != null && InputBufferBorder.scrub(shown.text, packageName).isNotBlank()
             return if (refilled) EditOutcome.CHANGED else EditOutcome.INCOMPLETE
         }
@@ -274,7 +525,7 @@ internal class FieldEditing(
         val matches = if (record.isFullFieldClear) {
             border.complete(EditorWindow(plan.newText, 0, plan.newText.length, plan.newText.length)) != null
         } else {
-            val after = border.extracted()
+            val after = border.snapshot()
             after != null && after.offset == w.offset && after.text == plan.newText
         }
         if (!matches || !current()) return EditOutcome.UNCONFIRMED

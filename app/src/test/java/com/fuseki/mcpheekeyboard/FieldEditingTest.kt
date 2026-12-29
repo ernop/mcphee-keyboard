@@ -434,22 +434,23 @@ class FieldEditingTest {
         }
     }
 
-    @Test fun whatPutsNothingInEndsTheUndoOfAnEditButNotOfAClear() {
+    @Test fun sameFieldRestartsKeepUndoHistoryAndAnotherFieldClearsIt() {
         val clear = TextEditPlanner.UndoRecord("", "a draft", 0, 0, 7, 7, isFullFieldClear = true)
         val edit = TextEditPlanner.UndoRecord("a draught", "ft", 5, 9, 7, 7)
         fun left(record: TextEditPlanner.UndoRecord, step: EditSession.() -> Unit): Boolean {
             val h = Host("")
             h.session.remember(record, "id", sensitive = false)
             h.session.step()
-            assertEquals(h.session.undo != null, h.session.operationId != null)
-            return h.session.undo != null
+            assertEquals(h.session.hasUndo, h.session.operationId != null)
+            return h.session.hasUndo
         }
-        val harmless = listOf<EditSession.() -> Unit>({ forgetEdit() }, { begin(sameField = true) })
-        for (step in harmless) {
+        val preserved = listOf<EditSession.() -> Unit>({ onCaretMoved() }, { begin(sameField = true) })
+        for (step in preserved) {
             assertTrue(left(clear, step))
-            assertFalse(left(edit, step))
+            assertTrue(left(edit, step))
         }
-        assertFalse("another field", left(clear) { begin() })
+        assertFalse("another field clears Clear undo", left(clear) { begin() })
+        assertFalse("another field clears edit undo", left(edit) { begin() })
         // An Undo that failed: the cleared text has not come back, and may be nowhere else.
         for (outcome in EditOutcome.entries) {
             assertEquals("$outcome", outcome != EditOutcome.APPLIED, left(clear) { afterUndo(outcome) })
@@ -703,9 +704,9 @@ class FieldEditingTest {
         h.session.afterWrite(accepted = false)
         assertSame("the app took nothing", clear, h.session.undo)
         h.session.afterWrite(accepted = true)
-        assertNull(h.session.undo)
+        assertSame("writes keep Clear reachable on the stack", clear, h.session.undo)
         h.session.remember(writer, null, sensitive = false)
         h.session.afterWrite(accepted = false)
-        assertNull("the Undo of an edit ends with the next key", h.session.undo)
+        assertSame("a refused write leaves edit undo intact", writer, h.session.undo)
     }
 }

@@ -143,6 +143,9 @@ internal class InputBufferBorder(
     },
 ) {
     companion object {
+        // Android Binder-safe surrounding-text read bound for hosts that omit getExtractedText (e.g. WebViews).
+        const val SNAPSHOT_SURROUNDING_CHARS = 65_536
+
         fun scrub(raw: String?, packageName: String?): String =
             TextEditPlanner.effectiveFieldText(raw, packageName)
     }
@@ -151,6 +154,22 @@ internal class InputBufferBorder(
         val e = ic.getExtractedText(ExtractedTextRequest(), 0) ?: return null
         val text = e.text?.toString() ?: return null
         return EditorWindow(text, e.startOffset, e.selectionStart, e.selectionEnd).takeIf { it.valid }
+    }
+
+    /**
+     * Reads the current field text for an undo waypoint without altering selection. Uses
+     * `getExtractedText` where available, and on API 31+ reads a single untruncated
+     * `getSurroundingText` window when the host omits `getExtractedText` (e.g. Gecko/Chromium).
+     */
+    fun snapshot(surroundingMaxChars: Int = SNAPSHOT_SURROUNDING_CHARS): EditorWindow? {
+        extracted()?.let { return it }
+        if (sdk >= 31) {
+            val w = surrounding(surroundingMaxChars, surroundingMaxChars)?.takeIf { it.valid } ?: return null
+            val beforeTruncated = w.low >= surroundingMaxChars
+            val afterTruncated = (w.text.length - w.high) >= surroundingMaxChars
+            if (w.offset == 0 && !beforeTruncated && !afterTruncated) return w
+        }
+        return null
     }
 
     // The selection must end at the text's end, so the probe past the end asks for exactly one

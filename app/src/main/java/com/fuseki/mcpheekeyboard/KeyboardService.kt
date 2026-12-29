@@ -62,6 +62,7 @@ import com.fuseki.mcpheekeyboard.mcphee.BackspaceScrubSession
 import com.fuseki.mcpheekeyboard.mcphee.ComposingWordState
 import com.fuseki.mcpheekeyboard.mcphee.ContentWithheld
 import com.fuseki.mcpheekeyboard.mcphee.Deletion
+import com.fuseki.mcpheekeyboard.mcphee.EditActivity
 import com.fuseki.mcpheekeyboard.mcphee.EditMeter
 import com.fuseki.mcpheekeyboard.mcphee.EditOutcome
 import com.fuseki.mcpheekeyboard.mcphee.EditSession
@@ -403,16 +404,106 @@ class KeyboardService :
     private val editSession = EditSession { currentInputConnection }
 
     private fun setUndoRecord(record: TextEditPlanner.UndoRecord?, operationId: String?) {
-        editSession.remember(record, operationId, isSensitiveFieldSession())
+        val hadUndo = editSession.hasUndo
+        editSession.remember(record, operationId, isSensitiveFieldSession(), nowMs = SystemClock.uptimeMillis())
+        if (hadUndo != editSession.hasUndo) renderUtilityBar()
     }
 
     /** A return from Writer can be undone whatever its outcome, but only a proven one takes the place of a Clear's Undo. */
     private fun rememberWriterReturn(result: RewriteResult) {
         val record = result.undo ?: return
-        editSession.remember(record, null, isSensitiveFieldSession(), proven = result.outcome == Rewrite.APPLIED)
+        val hadUndo = editSession.hasUndo
+        editSession.remember(
+            record,
+            null,
+            isSensitiveFieldSession(),
+            proven = result.outcome == Rewrite.APPLIED,
+            nowMs = SystemClock.uptimeMillis(),
+        )
+        if (hadUndo != editSession.hasUndo) renderUtilityBar()
     }
 
-    private fun discardUndo() = setUndoRecord(null, null)
+    /** Captures a pre-edit field snapshot waypoint when starting a new editing run, pausing, or editing a selection. */
+    private fun captureWaypointIfNeeded(
+        ic: InputConnection,
+        nextActivity: EditActivity,
+        force: Boolean = false,
+        reason: String = "",
+        nowMs: Long = SystemClock.uptimeMillis(),
+    ) {
+        if (currentFieldIsPassword || isSensitiveFieldSession()) return
+        if (!force && !editSession.shouldSnapshotBefore(nextActivity, hasSelection, nowMs)) return
+        val snap = InputBufferBorder(ic, currentPackageName).snapshot() ?: return
+        val hadUndo = editSession.hasUndo
+        editSession.recordWaypoint(
+            text = snap.text,
+            caretStart = snap.start,
+            caretEnd = snap.end,
+            baseOffset = snap.offset,
+            sensitive = false,
+            reason = reason.ifEmpty { nextActivity.name.lowercase() },
+            dirtyAfter = false,
+            nowMs = nowMs,
+        )
+        if (hadUndo != editSession.hasUndo) renderUtilityBar()
+    }
+
+    /** Captures a pre-delete waypoint only when there is actually text on the side being deleted. */
+    private fun captureDeleteWaypointIfNeeded(
+        ic: InputConnection,
+        nextActivity: EditActivity,
+        nowMs: Long = SystemClock.uptimeMillis(),
+    ) {
+        if (currentFieldIsPassword || isSensitiveFieldSession()) return
+        if (!editSession.shouldSnapshotBefore(nextActivity, hasSelection = false, nowMs)) return
+        val snap = InputBufferBorder(ic, currentPackageName).snapshot() ?: return
+        if (nextActivity == EditActivity.BACKSPACE && snap.offset == 0 && snap.low == 0 && snap.high == 0) return
+        if (nextActivity == EditActivity.FORWARD_DELETE && snap.low == snap.high && snap.high >= snap.text.length) return
+        val hadUndo = editSession.hasUndo
+        editSession.recordWaypoint(
+            text = snap.text,
+            caretStart = snap.start,
+            caretEnd = snap.end,
+            baseOffset = snap.offset,
+            sensitive = false,
+            reason = nextActivity.name.lowercase(),
+            dirtyAfter = false,
+            nowMs = nowMs,
+        )
+        if (hadUndo != editSession.hasUndo) renderUtilityBar()
+    }
+
+    /** Captures a post-edit structural waypoint (such as sentence end or newline) so Undo stops cleanly there. */
+    private fun capturePostEditWaypoint(
+        ic: InputConnection,
+        reason: String,
+        nowMs: Long = SystemClock.uptimeMillis(),
+    ) {
+        if (currentFieldIsPassword || isSensitiveFieldSession()) return
+        val snap = InputBufferBorder(ic, currentPackageName).snapshot() ?: return
+        val hadUndo = editSession.hasUndo
+        editSession.recordWaypoint(
+            text = snap.text,
+            caretStart = snap.start,
+            caretEnd = snap.end,
+            baseOffset = snap.offset,
+            sensitive = false,
+            reason = reason,
+            dirtyAfter = false,
+            nowMs = nowMs,
+        )
+        if (hadUndo != editSession.hasUndo) renderUtilityBar()
+    }
+
+    private fun noteFieldMutated(
+        activity: EditActivity,
+        mutated: Boolean = true,
+        nowMs: Long = SystemClock.uptimeMillis(),
+    ) {
+        val hadUndo = editSession.hasUndo
+        editSession.noteActivity(activity, nowMs = nowMs, mutated = mutated)
+        if (hadUndo != editSession.hasUndo) renderUtilityBar()
+    }
 
     private data class PendingEdit(val command: EditCommand, val id: String, val target: String?)
     private var pendingEdit: PendingEdit? = null
@@ -1112,6 +1203,7 @@ class KeyboardService :
             feedbackLatency.onInput(SystemClock.uptimeMillis())
             advanceWordBoundary()
             clearActiveSuggestions(clearNextWords = true)
+            editSession.onCaretMoved()
             typing.caretMoved()
             // The caret stays unknown until a field read: a report may be the late echo of an edit made
             // before one of the keyboard's own that it did not track, so it may already be stale.
@@ -1301,7 +1393,7 @@ class KeyboardService :
 
     private fun markSensitivePasteForCurrentField(reason: String) {
         currentFieldSawSensitivePaste = true
-        discardUndo()
+        editSession.clearSensitive()
         lastAutoCorrectState = null
         setAsideVoiceDictation()
         if (voiceSession.hasAnyText) showTransientNotice("Dictation kept, hidden in this field")
@@ -2050,9 +2142,11 @@ class KeyboardService :
             }
         }
         typing.typed(text, canonicalTap, tapToken, fromPopup)
+        captureWaypointIfNeeded(ic, EditActivity.TYPING)
         val unread = changedLetters?.takeIf { fieldEdits.unchangedSince(it.mark) }
         val knowsText = localTypingSynced && !hasSelection
         val isKnown = if (letter != null && knowsText) writeLetter(ic, letter) else putInAsTouched(ic, text, letter) && knowsText
+        noteFieldMutated(EditActivity.TYPING, mutated = false)
         // What is typed behind them leaves the changed letters where they are.
         if (changedLetters === unread) changedLetters = unread?.copy(mark = fieldEdits.mark())
         recordKeyTelemetry(
@@ -2399,6 +2493,7 @@ class KeyboardService :
         forgetLastWord()
         clearAutoInsertedSpace()
         clearActiveSuggestions()
+        captureWaypointIfNeeded(ic, EditActivity.IDLE, force = true, reason = "swipe")
         typing.putIn(insertion.committedWord)
         suppressSwipeClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
         val edit = replaceAroundCaretVerified(
@@ -2406,6 +2501,7 @@ class KeyboardService :
             TextEditPlanner.ReplacementExpectation.atCaret(beforeCursor, snap.beforeIsFieldStart, deleted = "", inserted = insertion.fullText),
         )
         onWritten(edit.editorAccepted)
+        noteFieldMutated(EditActivity.IDLE, mutated = edit.editorAccepted)
         recordKeyTelemetry(
             eventType = "swipe",
             keyCode = 0,
@@ -2656,7 +2752,7 @@ class KeyboardService :
         inputGeneration++
         forgetLastWord()
         feedbackLatency.onInput(clickMonoMs)
-        discardUndo()
+        captureWaypointIfNeeded(ic, EditActivity.IDLE, force = true, reason = "suggestion")
         publishTrainerWord(
             rawTyped = slice.word,
             decoderWord = automaticWordFor(slice.word),
@@ -2717,6 +2813,7 @@ class KeyboardService :
         if (editOutcome == TextEditPlanner.ReplacementOutcome.APPLIED) typing.becomes(slice.word, suggestion.word)
         if (applied) {
             currentWordSeq++
+            noteFieldMutated(EditActivity.IDLE, mutated = true)
         }
         if (applied && shouldRecordTelemetry() && telemetrySessionOpen) {
             telemetryRepository?.resolveCurrentFeedbackImpression(telemetrySessionToken, clickMonoMs, "accepted")
@@ -2843,7 +2940,7 @@ class KeyboardService :
         val anchorStart = anchorStartCaret(liveCaret)
         val inFlightCarets = pendingExpectedSelections.carets()
         clearAutoInsertedSpace()
-        discardUndo()
+        captureWaypointIfNeeded(ic, EditActivity.IDLE, force = true, reason = "capitalize")
         clearActiveSuggestions()
         if (word == slice.word) {
             // The capital says nothing about which letters were meant, so the word is not put in whole.
@@ -2870,6 +2967,7 @@ class KeyboardService :
             useComposingCommit = afterPart.isEmpty() && composingWord.matchesWord(beforePart),
         )
         val capApplied = capEdit.editorAccepted
+        if (capApplied) noteFieldMutated(EditActivity.IDLE, mutated = true)
         advanceWordBoundary()
 
         val capOpId = TelemetryIds.newOperationId("cap")
@@ -3241,6 +3339,7 @@ class KeyboardService :
             TextEditPlanner.SuppressedReSuggest(word = word, expectedCaret = expectedPostCaret)
         }
         currentFieldLooksEmpty = false
+        captureWaypointIfNeeded(ic, EditActivity.IDLE, force = true, reason = "next_word")
         typing.putIn(commit)
         invalidateLocalTypingState()
         advanceWordBoundary()
@@ -3250,6 +3349,7 @@ class KeyboardService :
         )
         val committed = edit.editorAccepted
         onWritten(committed)
+        noteFieldMutated(EditActivity.IDLE, mutated = committed)
         offerNextWords(word, stands = committed && addSpace)
         if (!committed) scheduleSuggestionRefresh(delayMs = 0L)
         if (committed && addSpace) {
@@ -3334,7 +3434,7 @@ class KeyboardService :
         refreshJob = null
         inputGeneration++
         forgetLastWord()
-        discardUndo()
+        if (!snippet.isPrivate) captureWaypointIfNeeded(ic, EditActivity.IDLE, force = true, reason = "snippet")
         clearActiveSuggestions()
         typing.putIn(snippet.expansion)
         invalidateLocalTypingState()
@@ -3357,6 +3457,7 @@ class KeyboardService :
             ),
         )
         if (!snippetEdit.leftTheText) recordInsertedText()
+        if (snippetEdit.editorAccepted) noteFieldMutated(EditActivity.IDLE, mutated = true)
         if (!snippet.isPrivate) {
             recordUiTelemetry(
                 "active_strip_snippet",
@@ -3410,7 +3511,7 @@ class KeyboardService :
         refreshJob = null
         inputGeneration++
         forgetLastWord()
-        discardUndo()
+        captureWaypointIfNeeded(ic, EditActivity.IDLE, force = true, reason = "phrase")
         clearActiveSuggestions()
         typing.putIn(phrase.body)
         invalidateLocalTypingState()
@@ -3427,6 +3528,7 @@ class KeyboardService :
             ),
         )
         if (!phraseEdit.leftTheText) recordInsertedText()
+        if (phraseEdit.editorAccepted) noteFieldMutated(EditActivity.IDLE, mutated = true)
         currentFieldLooksEmpty = false
         refreshCursorAndSuggestions(ic)
         renderStrip()
@@ -3474,7 +3576,7 @@ class KeyboardService :
         refreshJob = null
         inputGeneration++
         forgetLastWord()
-        discardUndo()
+        captureWaypointIfNeeded(ic, EditActivity.IDLE, force = true, reason = "merge")
         clearActiveSuggestions()
         val inserted = merged + trailing
         val expectedPostCaret = preCaret?.let { (it - expectedTail.length).coerceAtLeast(0) + inserted.length }
@@ -3500,6 +3602,7 @@ class KeyboardService :
             ),
         )
         val mergedApplied = mergeEdit.editorAccepted
+        if (mergedApplied) noteFieldMutated(EditActivity.IDLE, mutated = true)
         if (mergedApplied && addSpace) {
             markAutoInsertedSpace(
                 buildPostEditAnchor(
@@ -5488,10 +5591,12 @@ class KeyboardService :
     override fun onInsertPhrase(phrase: PhraseItem) {
         val ic = currentInputConnection ?: return
         forgetLastWord()
+        captureWaypointIfNeeded(ic, EditActivity.IDLE, force = true, reason = "phrase")
         typing.putIn(phrase.body)
         invalidateLocalTypingState()
         composingWord.finish(ic)
         if (commitTextWithUndoClear(ic, phrase.body)) recordInsertedText()
+        editSession.onCaretMoved()
         drawerMode = DrawerMode.KEYS
         syncDrawerVisibility()
         refreshCursorAndSuggestions(ic)
@@ -5586,7 +5691,7 @@ class KeyboardService :
         hasText = !currentFieldLooksEmpty || hasSelection,
         hasSelection = hasSelection,
         hasClipboard = hasPrimaryClip,
-        hasUndo = editSession.undo != null || lastAutoCorrectState != null,
+        hasUndo = editSession.hasUndo || lastAutoCorrectState != null,
         sensitive = isSensitiveFieldSession(),
     )
 
@@ -5604,8 +5709,8 @@ class KeyboardService :
         val operationId = TelemetryIds.newOperationId("ed")
         val target = when {
             command != EditCommand.UNDO -> null
-            editSession.undo != null -> editSession.operationId
-            else -> lastAutoCorrectState?.operationId
+            lastAutoCorrectState != null -> lastAutoCorrectState?.operationId
+            else -> editSession.operationId
         }
         val tap = PendingEdit(command, operationId, target)
         val ic = currentInputConnection
@@ -5625,6 +5730,11 @@ class KeyboardService :
         }
         var requestedSelection = false
         val editor = fieldEditing(ic, current) { requestedSelection = true }
+        val preEditSnap = if ((command == EditCommand.CUT || command == EditCommand.PASTE) && !sensitive && !currentFieldIsPassword) {
+            editor.liveSnapshot()
+        } else {
+            null
+        }
         pendingEdit = tap
         renderUtilityBar()
         serviceScope.launch {
@@ -5632,8 +5742,45 @@ class KeyboardService :
                 when (command) {
                     EditCommand.ALL -> editor.selectAll()
                     EditCommand.COPY_ALL -> editor.copyAll(::writeClipboard)
-                    EditCommand.COPY, EditCommand.CUT -> editor.copySelection(command == EditCommand.CUT, ::writeClipboard)
-                    EditCommand.PASTE -> pasteCurrent(ic, current)
+                    EditCommand.COPY -> editor.copySelection(false, ::writeClipboard)
+                    EditCommand.CUT -> {
+                        val cutOutcome = editor.copySelection(true, ::writeClipboard)
+                        if ((cutOutcome == EditOutcome.APPLIED || cutOutcome == EditOutcome.UNCONFIRMED) &&
+                            preEditSnap != null && !isSensitiveFieldSession()
+                        ) {
+                            editSession.recordWaypoint(
+                                text = preEditSnap.text,
+                                caretStart = preEditSnap.start,
+                                caretEnd = preEditSnap.end,
+                                baseOffset = preEditSnap.offset,
+                                sensitive = false,
+                                reason = "cut",
+                                operationId = operationId,
+                                dirtyAfter = true,
+                                nowMs = SystemClock.uptimeMillis(),
+                            )
+                        }
+                        cutOutcome
+                    }
+                    EditCommand.PASTE -> {
+                        val pasteOutcome = pasteCurrent(ic, current)
+                        if (pasteOutcome == EditOutcome.DISPATCHED &&
+                            preEditSnap != null && !isSensitiveFieldSession()
+                        ) {
+                            editSession.recordWaypoint(
+                                text = preEditSnap.text,
+                                caretStart = preEditSnap.start,
+                                caretEnd = preEditSnap.end,
+                                baseOffset = preEditSnap.offset,
+                                sensitive = false,
+                                reason = "paste",
+                                operationId = operationId,
+                                dirtyAfter = true,
+                                nowMs = SystemClock.uptimeMillis(),
+                            )
+                        }
+                        pasteOutcome
+                    }
                     EditCommand.UNDO -> undoCurrent(ic, editor, operationId, target)
                     EditCommand.CLEAR -> {
                         val result = editor.clear()
@@ -5659,8 +5806,7 @@ class KeyboardService :
                 // Undo can have been that of the last correction, and Keep and Prefer follow it.
                 if (command == EditCommand.UNDO) lastSwipeState = null else forgetLastWord()
                 invalidateLocalTypingState()
-                if (command == EditCommand.PASTE && outcome == EditOutcome.DISPATCHED) discardUndo()
-                if (command == EditCommand.CUT || command == EditCommand.PASTE) editSession.forgetEdit()
+                if (command == EditCommand.CUT || command == EditCommand.PASTE) editSession.onCaretMoved()
                 // What the edit left selected, whenever the app reports that; Undo sees to its own.
                 when {
                     command == EditCommand.ALL && outcome == EditOutcome.APPLIED -> hasSelection = true
@@ -5692,8 +5838,8 @@ class KeyboardService :
         val notice = when {
             result == EditOutcome.INCOMPLETE && command == EditCommand.CLEAR -> "Safe Clear unavailable in this field"
             result == EditOutcome.APPLIED && command in listOf(EditCommand.COPY_ALL, EditCommand.COPY) -> "Copied"
-            result == EditOutcome.APPLIED && command == EditCommand.CLEAR && editSession.undo != null -> "Cleared · Undo available"
-            command == EditCommand.CLEAR && editSession.undo != null && result.notice != null -> "${result.notice} · Undo available"
+            result == EditOutcome.APPLIED && command == EditCommand.CLEAR && editSession.hasUndo -> "Cleared · Undo available"
+            command == EditCommand.CLEAR && editSession.hasUndo && result.notice != null -> "${result.notice} · Undo available"
             else -> result.notice
         } ?: return
         showTransientNotice(notice)
@@ -5722,31 +5868,33 @@ class KeyboardService :
     }
 
     private fun undoCurrent(ic: InputConnection, editor: FieldEditing, id: String, target: String?): EditOutcome {
-        val record = editSession.undo
-        if (record != null) {
-            // Only the Undo of a Clear lasts into another session, which did not see its text taken out.
-            if (record.isFullFieldClear) enteredText.onUndo(record.beforeSlice)
-            val outcome = editor.undo(record)
-            editSession.afterUndo(outcome)
-            if (outcome == EditOutcome.APPLIED) typing.becomes(record.wordsPutIn, record.wordsTakenOut)
-            if (outcome == EditOutcome.APPLIED) hasSelection = record.restoreCaretStart != record.restoreCaretEnd
-            lastAutoCorrectState = null
-            recordCorrectionTelemetry(
-                kind = "edit_undone", beforeWord = null, afterWord = null,
-                operationId = id, targetOperationId = target, outcome = outcome.code, errorCode = outcome.error,
-            )
-            return outcome
-        }
-        val auto = lastAutoCorrectState ?: return EditOutcome.UNAVAILABLE
-        return when (revertAutoCorrectState(ic, auto, readExtractedText(ic), id)) {
-            RevertResult.REVERTED -> EditOutcome.APPLIED
-            RevertResult.STALE -> {
-                lastAutoCorrectState = null
-                EditOutcome.CHANGED
+        val auto = lastAutoCorrectState
+        if (auto != null) {
+            when (revertAutoCorrectState(ic, auto, readExtractedText(ic), id)) {
+                RevertResult.REVERTED -> return EditOutcome.APPLIED
+                RevertResult.STALE -> lastAutoCorrectState = null
+                RevertResult.NOT_APPLIED -> return EditOutcome.REJECTED
+                RevertResult.PARTIAL -> return EditOutcome.UNCONFIRMED
             }
-            RevertResult.NOT_APPLIED -> EditOutcome.REJECTED
-            RevertResult.PARTIAL -> EditOutcome.UNCONFIRMED
         }
+        val live = editor.liveSnapshot()
+        val resolved = editSession.resolveUndo(live, currentPackageName)
+        if (resolved == null) {
+            return if (live == null && editSession.hasUndo) EditOutcome.INCOMPLETE else EditOutcome.UNAVAILABLE
+        }
+        val record = resolved.record
+        // Only the Undo of a Clear lasts into another session, which did not see its text taken out.
+        if (record.isFullFieldClear) enteredText.onUndo(record.beforeSlice)
+        val outcome = editor.undo(record)
+        editSession.afterUndo(outcome, popCount = resolved.popCount)
+        if (outcome == EditOutcome.APPLIED) typing.becomes(record.wordsPutIn, record.wordsTakenOut)
+        if (outcome == EditOutcome.APPLIED) hasSelection = record.restoreCaretStart != record.restoreCaretEnd
+        lastAutoCorrectState = null
+        recordCorrectionTelemetry(
+            kind = "edit_undone", beforeWord = null, afterWord = null,
+            operationId = id, targetOperationId = resolved.operationId ?: target, outcome = outcome.code, errorCode = outcome.error,
+        )
+        return outcome
     }
 
     override fun onJumpWordEnd() {
@@ -5754,6 +5902,7 @@ class KeyboardService :
         refreshJob = null
         inputGeneration++
         forgetLastWord()
+        editSession.onCaretMoved()
         val ic = currentInputConnection ?: return
         advanceWordBoundary()
         invalidateLocalTypingState()
@@ -5970,7 +6119,6 @@ class KeyboardService :
         refreshJob = null
         inputGeneration++
         lastRevertedAutoCorrect = null
-        editSession.forgetEdit()
         val autoState = lastAutoCorrectState
         val swipeState = lastSwipeState
 
@@ -6002,12 +6150,14 @@ class KeyboardService :
                 val asked = swiped.length + 64
                 val textBefore = ic.getTextBeforeCursor(asked, 0)?.toString()
                 if (expectedMatches && textBefore != null && textBefore.endsWith(swiped, ignoreCase = true)) {
+                    captureWaypointIfNeeded(ic, EditActivity.IDLE, force = true, reason = "swipe_revert")
                     val edit = replaceAroundCaretVerified(
                         ic,
                         TextEditPlanner.ReplacementExpectation.atCaret(
                             textBefore, textBefore.length < asked, deleted = textBefore.takeLast(swiped.length), inserted = "",
                         ),
                     )
+                    if (edit.editorAccepted) noteFieldMutated(EditActivity.IDLE, mutated = true)
                     recordKeyTelemetry(
                         eventType = "backspace",
                         keyCode = KeyCode.DELETE,
@@ -6042,6 +6192,11 @@ class KeyboardService :
         lastSwipeState = null
         lastAutoCorrectState = null
         val deletedSelection = hasSelection
+        if (deletedSelection) {
+            captureWaypointIfNeeded(ic, EditActivity.BACKSPACE, force = true, reason = "delete_selection")
+        } else {
+            captureDeleteWaypointIfNeeded(ic, EditActivity.BACKSPACE)
+        }
         // Tap evidence, the local word, and the expected caret follow only a deletion the editor accepted.
         val deletedOk = if (deletedSelection) {
             typing.caretMoved()
@@ -6054,6 +6209,9 @@ class KeyboardService :
             if (ok) typing.deletedBeforeCaret()
             applyTapSurvival(tapSurvivalTracker.onSingleBackspaceIfApplied(ok))
             ok
+        }
+        if (deletedOk) {
+            noteFieldMutated(if (deletedSelection) EditActivity.IDLE else EditActivity.BACKSPACE, mutated = true)
         }
         recordKeyTelemetry(
             eventType = "backspace",
@@ -6106,18 +6264,24 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        editSession.forgetEdit()
         val touchedBefore = touchedWord()
         val hadTransientStripState = lastSwipeState != null || lastAutoCorrectState != null
         forgetLastWord()
         advanceWordBoundary()
         invalidateLocalTypingState()
         composingWord.finish(ic)
+        val deletedSelection = hasSelection
+        if (deletedSelection) {
+            captureWaypointIfNeeded(ic, EditActivity.FORWARD_DELETE, force = true, reason = "delete_selection")
+        } else {
+            captureDeleteWaypointIfNeeded(ic, EditActivity.FORWARD_DELETE)
+        }
         if (hasSelection) {
             hasSelection = false
-            ic.commitText("", 1)
+            if (ic.commitText("", 1)) noteFieldMutated(EditActivity.IDLE, mutated = true)
         } else if (deleteSignAfterCaret(ic)) {
             typing.deletedAfterCaret()
+            noteFieldMutated(EditActivity.FORWARD_DELETE, mutated = true)
         }
         recordKeyTelemetry(
             eventType = "forward_delete",
@@ -6248,6 +6412,7 @@ class KeyboardService :
         lastRevertedAutoCorrect = null
 
         val rules = wordRules()
+        captureWaypointIfNeeded(ic, EditActivity.TYPING)
         var currentWord: String? = null
         var textBeforeForContext = ""
         var localPrefixClause = ""
@@ -6344,7 +6509,6 @@ class KeyboardService :
         }
         if (verifiedForAutoCorrect && candidate != null) {
             val offersOriginal = end.canBeWrittenAgain && !typing.namesKeys(currentWord, candidate.word, rules)
-            discardUndo()
             lastSwipeState = null
             clearActiveSuggestions()
             currentFieldLooksEmpty = false
@@ -6430,8 +6594,14 @@ class KeyboardService :
                 return
             }
             val ended = if (end is WordEnd.Enter) performEnterAfterChange(ic, end, candidate.word) else autoApplied || endedAsItStood
+            noteFieldMutated(EditActivity.TYPING, mutated = autoApplied || ended)
             if (ended) {
                 if (autoEdit.leftTheText) recordWordAsRead(touched, currentWord, textBeforeForContext, offeredWords, stands = true)
+                if (end is WordEnd.Enter && end != WordEnd.Enter.ACTION) {
+                    capturePostEditWaypoint(ic, reason = "newline")
+                } else if (boundaryText == " " && lastCharBeforeBoundary != null && lastCharBeforeBoundary in SENTENCE_PUNCT) {
+                    capturePostEditWaypoint(ic, reason = "sentence")
+                }
                 currentWordSeq++
                 if (boundaryText == " ") {
                     updateRetrospectiveCollisionAfterSpace(
@@ -6511,6 +6681,14 @@ class KeyboardService :
                 ok
             } else {
                 commitTextWithUndoClear(ic, boundaryText)
+            }
+        }
+        noteFieldMutated(EditActivity.TYPING, mutated = boundaryCommitted)
+        if (boundaryCommitted) {
+            if (end is WordEnd.Enter && end != WordEnd.Enter.ACTION) {
+                capturePostEditWaypoint(ic, reason = "newline")
+            } else if (boundaryText == " " && lastCharBeforeBoundary != null && lastCharBeforeBoundary in SENTENCE_PUNCT) {
+                capturePostEditWaypoint(ic, reason = "sentence")
             }
         }
         offerNextWords(currentWord, stands = boundaryCommitted && boundaryText == " ")
@@ -6820,7 +6998,7 @@ class KeyboardService :
             state.offersOriginal || !typing.namesKeys(state.originalWord, state.correctedWord, rules)
         }
         lastAutoCorrectState = null
-        discardUndo()
+        noteFieldMutated(EditActivity.IDLE, mutated = true)
         invalidateLocalTypingState()
         learnTextAfterEdit()
         refreshCursorAndSuggestions(ic)
@@ -7029,6 +7207,7 @@ class KeyboardService :
                 return scheduleSuggestionRefresh(delayMs = 0L)
             }
 
+            captureWaypointIfNeeded(ic, EditActivity.IDLE, force = true, reason = "word_delete")
             val edit = replaceAroundCaretVerified(
                 ic,
                 TextEditPlanner.ReplacementExpectation(
@@ -7045,6 +7224,7 @@ class KeyboardService :
             deleted(edit, before = beforeLen, after = afterLen)
             if (edit.editorAccepted) {
                 currentWordSeq++
+                noteFieldMutated(EditActivity.IDLE, mutated = true)
             }
             val deletedSlice = before.takeLast(beforeLen) + after.take(afterLen)
             val delOpId = TelemetryIds.newOperationId("wd")
@@ -7067,7 +7247,6 @@ class KeyboardService :
                 errorCode = edit.errorCode,
             )
             hasSelection = false
-            discardUndo()
         }
 
         refreshCursorAndSuggestions(ic)
@@ -7286,7 +7465,7 @@ class KeyboardService :
 
         refreshJob?.cancel()
         refreshJob = null
-        discardUndo()
+        captureWaypointIfNeeded(ic, EditActivity.TYPING)
         forgetLastWord()
         clearActiveSuggestions(clearNextWords = true)
         typing.typed(text, canonicalTap)
@@ -7302,6 +7481,7 @@ class KeyboardService :
         } finally {
             ic.endBatchEdit()
         }
+        noteFieldMutated(EditActivity.TYPING, mutated = true)
         learnTextAfterEdit()
         recordKeyTelemetry(
             eventType = eventType,
@@ -7325,7 +7505,9 @@ class KeyboardService :
 
     /** After text was sent to the field, and [accepted] or not. */
     private fun onWritten(accepted: Boolean) {
-        editSession.afterWrite(accepted)
+        val hadUndo = editSession.hasUndo
+        editSession.afterWrite(accepted, nowMs = SystemClock.uptimeMillis())
+        if (hadUndo != editSession.hasUndo) renderUtilityBar()
         if (!accepted) return
         currentFieldLooksEmpty = false
         // It took the place of what was selected, whenever the app reports that.
@@ -7354,10 +7536,12 @@ class KeyboardService :
         }
         val ic = currentInputConnection ?: return
         clearAutoInsertedSpace()
+        captureWaypointIfNeeded(ic, EditActivity.IDLE, force = true, reason = "clip_paste")
         typing.putIn(clip.content)
         invalidateLocalTypingState()
         composingWord.finish(ic)
         if (commitTextWithUndoClear(ic, clip.content)) recordInsertedText()
+        editSession.onCaretMoved()
         scheduleSuggestionRefresh(delayMs = 0L)
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
     }
@@ -7617,10 +7801,10 @@ class KeyboardService :
         if (gen != inputGeneration || !fieldEdits.unchangedSince(editMark)) return
         snap.caret?.let { checkChangedLetters(snap.before + snap.after, offset = it - snap.before.length) }
 
-        // A delayed Select All notification can arrive after Clear. Use the live field to expire Undo.
-        if (editSession.undo?.isFullFieldClear == true &&
+        // A delayed Select All notification can arrive after Clear. Expire only an outlived top Clear.
+        if (editSession.topEntry?.isFullFieldClear == true &&
             EditSession.clearOutlived(snap.available, snap.hasSelection, snap.before, snap.after)
-        ) discardUndo()
+        ) editSession.expireTopClear()
         if (!snap.available) {
             // A failed context read cannot prove the field is empty; keep whole-field actions reachable.
             currentFieldLooksEmpty = false
@@ -7863,7 +8047,7 @@ class KeyboardService :
         feedbackLatency.onInput(SystemClock.uptimeMillis())
         composingWord.finish(currentInputConnection)
         advanceWordBoundary()
-        editSession.forgetEdit()
+        editSession.onCaretMoved()
         forgetLastWord()
         clearAutoInsertedSpace()
         clearActiveSuggestions()
@@ -8588,6 +8772,7 @@ class KeyboardService :
         private const val SCRUB_SURROUNDING_CHARS = 512
         private const val RETROSPECTIVE_COLLISION_MARGIN_BITS = 1.5f
         private val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '\n')
+        private val SENTENCE_PUNCT = charArrayOf('.', '!', '?')
         private val AUTO_CORRECT_PUNCTUATION = hashSetOf('.', ',', '!', '?', ';', ':')
     }
 }
