@@ -90,7 +90,7 @@ class ContentWithheldTest {
         assertEquals(
             setOf(
                 "onRequestContextualSynonyms", "onAiRunAction", "onPngRunAiPrompt", "onPngOpenStudio",
-                "onOpenFullScreenWriter", "onSaveFieldAsPhrase",
+                "onOpenFullScreenWriter", "onSaveFieldAsPhrase", "dictationWords",
             ),
             senders.keys,
         )

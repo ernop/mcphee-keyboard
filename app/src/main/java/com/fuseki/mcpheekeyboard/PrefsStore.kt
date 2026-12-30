@@ -734,8 +734,8 @@ class PrefsStore(context: Context) {
 
     enum class ContinuationCueMode(val id: String, val label: String) {
         OFF("off", "Off"),
-        FADE("fade", "Fade"),
-        FADE_AND_EXPAND("fade_and_expand", "Fade and expand");
+        FADE("fade", "Green + fade"),
+        FADE_AND_EXPAND("fade_and_expand", "Green + expand");
 
         companion object {
             fun fromId(id: String?): ContinuationCueMode =

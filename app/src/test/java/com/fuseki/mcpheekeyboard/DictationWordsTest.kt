@@ -124,10 +124,10 @@ class DictationWordsTest {
     }
 
     @Test
-    fun aCloudSetupCannotInheritPersonalTerms() {
+    fun cloudSetupChecksWithheldAndPassesVocabulary() {
         val engine = ServiceSource.main.resolve("voice/GeminiTranscribeLiveEngine.kt").readText()
-        assertTrue("withheld() || words.isNotEmpty()" in engine)
-        assertTrue("customVocabulary = words" !in engine)
+        assertTrue("if (withheld()) throw VoiceStartFailure(VoiceError.PRIVATE)" in engine)
+        assertTrue("customVocabulary = words" in engine)
     }
 
     @Test
@@ -154,31 +154,25 @@ class DictationWordsTest {
     }
 
     @Test
-    fun syncedContactNamesAreIncludedWithCanonicalCaseAndPriorityAfterLearnedWords() {
+    fun syncedContactNamesStayExcludedFromCloudDictationVocabulary() {
         val contacts = PersonalKnowledgeSnapshot(
             customWords = mapOf("snorvax" to "Snorvax"),
             contactNames = mapOf("marzolin" to "Marzolin", "drelmo" to "Drelmo", "mark" to "Mark"),
             ignoredWords = setOf("drelmo"),
         )
-        // Synced unusual contact names are included after saved/learned words; ordinary names ("Mark") and ignored names stay out.
-        val fromContactsOnly = pick(knowledge = contacts)
-        assertEquals(listOf("Snorvax", "Marzolin"), fromContactsOnly.list)
-        assertEquals(WordSources(saved = 2), fromContactsOnly.sources)
+        // Only saved personal dictionary words (not address-book contacts) enter cloud dictation vocabulary.
+        val fromKnowledge = pick(knowledge = contacts)
+        assertEquals(listOf("Snorvax"), fromKnowledge.list)
+        assertEquals(WordSources(saved = 1), fromKnowledge.sources)
 
-        // A contact name typed across 3+ texts is prioritized in the learned tier with its contact capitalization.
+        // Unusual words actually typed across 3+ texts enter via the learned tier; untyped contacts do not.
         val typedOften = PersonalTypingModel.Builder { true }.apply { addThreeUses("marzolin"); addThreeUses("korvel") }.build()
         val withLearned = pick(
             knowledge = PersonalKnowledgeSnapshot(contactNames = mapOf("marzolin" to "Marzolin", "portner" to "Portner")),
             model = typedOften,
         )
-        assertEquals(listOf("korvel", "Marzolin", "Portner"), withLearned.list)
-        assertEquals(WordSources(saved = 1, learned = 2), withLearned.sources)
-
-        // When written lowercase in the field, the canonical contact capitalization is preserved.
-        assertEquals(
-            listOf("Marzolin"),
-            pick(before = "see marzolin", knowledge = PersonalKnowledgeSnapshot(contactNames = mapOf("marzolin" to "Marzolin"))).list,
-        )
+        assertEquals(listOf("korvel", "marzolin"), withLearned.list)
+        assertEquals(WordSources(learned = 2), withLearned.sources)
     }
 
     @Test

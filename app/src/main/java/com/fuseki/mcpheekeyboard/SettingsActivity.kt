@@ -1098,15 +1098,15 @@ class SettingsActivity : AppCompatActivity() {
         val (_, source) = candidate.effectiveVoiceApiKeyWithSource()
         when (source) {
             VoiceApiKeySource.VOICE -> {
-                textVoiceStatus.text = "Configured · $model (dedicated Gemini key set · audio only, no personal vocabulary).$notSaved"
+                textVoiceStatus.text = "Configured \u00b7 $model (dedicated Gemini key set \u00b7 personal dictionary & field context active, contacts excluded).$notSaved"
                 textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
             }
             VoiceApiKeySource.AI_GEMINI -> {
-                textVoiceStatus.text = "Configured · $model (using Gemini AI API key · audio only, no personal vocabulary).$notSaved"
+                textVoiceStatus.text = "Configured \u00b7 $model (using Gemini AI API key \u00b7 personal dictionary & field context active, contacts excluded).$notSaved"
                 textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
             }
             VoiceApiKeySource.IMAGE_GEMINI -> {
-                textVoiceStatus.text = "Configured · $model (using Gemini Image API key · audio only, no personal vocabulary).$notSaved"
+                textVoiceStatus.text = "Configured \u00b7 $model (using Gemini Image API key \u00b7 personal dictionary & field context active, contacts excluded).$notSaved"
                 textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
             }
             VoiceApiKeySource.NONE -> {

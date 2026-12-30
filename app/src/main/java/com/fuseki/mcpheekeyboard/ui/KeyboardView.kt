@@ -275,6 +275,8 @@ class KeyboardView @JvmOverloads constructor(
     private val actionBgColor = ContextCompat.getColor(context, R.color.key_action_background)
     private val shiftActiveBgColor = ContextCompat.getColor(context, R.color.key_shift_active)
     private val shiftOneShotBgColor = ContextCompat.getColor(context, R.color.clip_item_pinned)
+    private val continuationLiveBgColor = ContextCompat.getColor(context, R.color.key_continuation_live_bg)
+    private val continuationLiveBorderColor = ContextCompat.getColor(context, R.color.key_continuation_live_border)
     private val keyTextColor = ContextCompat.getColor(context, R.color.key_text)
     private val keyTextOnAccent = ContextCompat.getColor(context, R.color.text_on_accent)
     private val glyphBounds = Rect()
@@ -319,6 +321,13 @@ class KeyboardView @JvmOverloads constructor(
         strokeJoin = Paint.Join.ROUND
         color = swipeTrailColor
         alpha = 95
+    }
+    private val continuationLiveBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * density
+        strokeJoin = Paint.Join.ROUND
+        color = continuationLiveBorderColor
+        alpha = 195
     }
     private val centroidDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -1029,6 +1038,7 @@ class KeyboardView @JvmOverloads constructor(
         val contSnap = if (isPressed) (frozenPressContinuation ?: liveContinuationSnapshot) else liveContinuationSnapshot
         val contState = contSnap?.keyStates?.get(gridKey)
         val contVisual = if (cell == null) contSnap?.visualBoxes?.get(gridKey) else null
+        val isExactLive = !isPressed && contState == ContinuationGeometry.KeyVisualState.EXACT_LIVE
         val isDeadFaded = !isPressed && contState == ContinuationGeometry.KeyVisualState.DEAD_UNPROTECTED
 
         keyPaint.color = when {
@@ -1038,6 +1048,7 @@ class KeyboardView @JvmOverloads constructor(
             isShiftOneShot -> shiftOneShotBgColor
             keyDef.code == KeyCode.SELECT_TOGGLE && selectMode -> shiftActiveBgColor
             keyDef.isSpecial -> specialBgColor
+            isExactLive -> continuationLiveBgColor
             isDeadFaded -> blendColor(keyBgColor, keyboardBgColor, ContinuationGeometry.DEAD_FADE_BLEND)
             else -> keyBgColor
         }
@@ -1062,7 +1073,9 @@ class KeyboardView @JvmOverloads constructor(
                 touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE ||
                 touchAdaptMode == PrefsStore.TouchAdaptMode.DIAGNOSTIC ||
                 isShiftOneShot
-            if (!isPressed && drawCellOutline) {
+            if (isExactLive) {
+                canvas.drawPath(cellPath, continuationLiveBorderPaint)
+            } else if (!isPressed && drawCellOutline) {
                 canvas.drawPath(cellPath, adaptedBorderPaint)
             }
             if (!isPressed && touchAdaptMode == PrefsStore.TouchAdaptMode.DIAGNOSTIC) {
@@ -1075,7 +1088,9 @@ class KeyboardView @JvmOverloads constructor(
                 canvas.drawRoundRect(keyShadowRect, radius, radius, keyShadowPaint)
             }
             canvas.drawRoundRect(paintRect, radius, radius, keyPaint)
-            if (isShiftOneShot) {
+            if (isExactLive) {
+                canvas.drawRoundRect(paintRect, radius, radius, continuationLiveBorderPaint)
+            } else if (isShiftOneShot) {
                 canvas.drawRoundRect(paintRect, radius, radius, adaptedBorderPaint)
             }
         }

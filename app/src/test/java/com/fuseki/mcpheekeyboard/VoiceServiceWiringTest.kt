@@ -163,9 +163,15 @@ class VoiceServiceWiringTest {
     }
 
     @Test
-    fun cloudVoiceGetsNoFieldVocabularyAndRechecksTheTarget() {
-        assertFalse("DictationWordPicker" in service)
-        assertFalse("dictationWords =" in body("onCreate"))
+    fun cloudVoiceRechecksPrivacyBeforeSendingPersonalVocabularyAndFieldContext() {
+        assertTrue("dictationWords = ::dictationWords," in body("onCreate"))
+        assertInOrder(
+            body("dictationWords"),
+            "if (isContentWithheld()) return DictationWords()",
+            "currentInputConnection?.let(::readVoiceTargetSnapshot)",
+            "field?.let(::checkVoicePrivacy)",
+            "DictationWordPicker(",
+        )
         assertInOrder(body("voiceContentWithheld"), "if (isContentWithheld())", "currentInputConnection", "checkVoicePrivacy(target)", "return isContentWithheld()")
         assertInOrder(body("onToggleVoiceInput"), "checkVoicePrivacy(verifiedStart)", "if (isContentWithheld()) return", "vc.start()")
     }

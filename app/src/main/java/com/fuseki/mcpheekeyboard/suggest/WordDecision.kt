@@ -141,8 +141,12 @@ data class ContinuationAdvice(
     val possibleKeys: Int,
     val allLetterKeys: Int,
 ) {
-    /** True when the prefix is sparse (1..5 exact longer words) and at least one letter key is safely unprotected. */
+    /** True when 1..5 exact longer words remain and narrow to a strict subset of letter keys. */
     val hasCue: Boolean
+        get() = exactLongerCount in 1..5 && exactKeys != 0 && (exactKeys and allLetterKeys) != allLetterKeys
+
+    /** True when at least one letter key is also unreachable within 1 edit and safe to fade or donate margin. */
+    val hasDeadFade: Boolean
         get() = exactLongerCount in 1..5 && (possibleKeys and allLetterKeys) != allLetterKeys
 
     fun isExact(keyIndex: Int): Boolean = keyIndex in 0..25 && (exactKeys and (1 shl keyIndex)) != 0
@@ -150,7 +154,7 @@ data class ContinuationAdvice(
     fun isPossible(keyIndex: Int): Boolean = keyIndex in 0..25 && (possibleKeys and (1 shl keyIndex)) != 0
 
     fun isUnprotectedDead(keyIndex: Int): Boolean =
-        hasCue && keyIndex in 0..25 && ((allLetterKeys and (1 shl keyIndex)) != 0) && !isPossible(keyIndex)
+        hasDeadFade && keyIndex in 0..25 && ((allLetterKeys and (1 shl keyIndex)) != 0) && !isPossible(keyIndex)
 }
 
 /** What the end of a word makes of it ([TapWordSuggester.decide]). */

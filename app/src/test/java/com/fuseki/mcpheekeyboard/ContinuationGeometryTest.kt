@@ -141,9 +141,20 @@ class ContinuationGeometryTest {
         assertNotNull(snap)
         assertTrue("keys smaller than 48dp must yield zero transfer strips", snap!!.transferStrips.isEmpty())
 
-        // Zero exact matches or >= 6 exact matches or all keys protected yield null snapshot
+        // Exact subset with all keys 1-edit-protected still highlights exact keys in green (0 dead fades, 0 transfers)
+        val greenOnly = ContinuationGeometry.build(
+            rows, boxes, geom,
+            ContinuationAdvice(2, 1 shl geom.keyIndexOf('e'), allMask, allMask),
+            PrefsStore.ContinuationCueMode.FADE_AND_EXPAND, density, 12f, 18f, allowExpansion = true,
+        )
+        assertNotNull(greenOnly)
+        assertEquals(1, greenOnly!!.exactLiveCount)
+        assertEquals(0, greenOnly.deadCount)
+        assertTrue(greenOnly.transferStrips.isEmpty())
+
+        // Zero exact matches, >= 6 exact matches, or all letter keys exact yield null snapshot
         assertNull(ContinuationGeometry.build(rows, boxes, geom, ContinuationAdvice(0, 0, allMask, allMask), PrefsStore.ContinuationCueMode.FADE, density, 12f, 18f, false))
         assertNull(ContinuationGeometry.build(rows, boxes, geom, ContinuationAdvice(6, allMask, allMask, allMask), PrefsStore.ContinuationCueMode.FADE, density, 12f, 18f, false))
-        assertNull(ContinuationGeometry.build(rows, boxes, geom, ContinuationAdvice(2, 1, allMask, allMask), PrefsStore.ContinuationCueMode.FADE, density, 12f, 18f, false))
+        assertNull(ContinuationGeometry.build(rows, boxes, geom, ContinuationAdvice(2, allMask, allMask, allMask), PrefsStore.ContinuationCueMode.FADE, density, 12f, 18f, false))
     }
 }

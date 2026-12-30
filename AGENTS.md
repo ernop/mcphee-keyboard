@@ -187,10 +187,13 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   it is entered again: `PrivateTexts`). Every new path that takes text out of a field asks
   `isContentWithheld()` first, and one that stores what it read calls `noticePrivateText` before that
   (`ContentWithheldTest`).
-- **Dictation uses the phone's own recognizer and no other.** Without one it says so. The user's unusual words
-  (`DictationWordPicker`) go to it only while Android says that its app has no permission to use the internet. A
-  recognizer drops a value of the wrong type without an error, so `VoiceRequestTest` holds the type of each value
-  of `dictationRequest` against how Google's recognizers read it.
+- **Cloud voice dictation (Gemini Transcribe Live) and vocabulary policy (Ernest, 2026-12-29).** Dictation uses
+  Gemini Transcribe Live with Ernest's configured Gemini API key (`settings.json`). Sending non-withheld
+  personal dictionary words (saved custom words, learned words, mended dictation corrections) and
+  non-withheld surrounding field text as `customVocabulary` (capped at Gemini's 1,000-term limit) is
+  explicitly authorized. Address-book contact names remain excluded from cloud `customVocabulary` unless
+  Ernest explicitly authorizes them. Withheld fields (`isContentWithheld()`) never send audio or text, and
+  `VoiceRequestTest` holds the Gemini Live wire schema against the live protocol.
 - **Every edit goes through `currentInputConnection`.** It (`MeteredInputConnection`) ticks the edit
   clock, so a field read that an edit overtook is not applied, and it counts what the keyboard sends,
   which is how `EnteredText` tells the user's text from text the app put into the field. An edit that

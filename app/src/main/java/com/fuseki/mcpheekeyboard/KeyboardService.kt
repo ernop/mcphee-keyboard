@@ -146,6 +146,8 @@ import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaView
 import com.fuseki.mcpheekeyboard.ui.VoiceDeckMode
 import com.fuseki.mcpheekeyboard.ui.VoiceDeckPlanner
+import com.fuseki.mcpheekeyboard.voice.DictationWordPicker
+import com.fuseki.mcpheekeyboard.voice.DictationWords
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftOrigin
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftStore
@@ -724,6 +726,7 @@ class KeyboardService :
             configProvider = ::voiceLlmConfig,
             isOrdinaryWord = ::isOrdinaryDictatedWord,
             isContentWithheld = ::voiceContentWithheld,
+            dictationWords = ::dictationWords,
             callback = object : VoiceDictationController.Callback {
                 override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
                     voiceSession = snapshot
@@ -4222,6 +4225,20 @@ class KeyboardService :
         val target = currentInputConnection?.let(::readVoiceTargetSnapshot) ?: return true
         checkVoicePrivacy(target)
         return isContentWithheld()
+    }
+
+    /**
+     * Picks non-withheld personal dictionary terms and surrounding field text for Gemini Transcribe
+     * Live `customVocabulary`. Withheld fields send nothing; contacts stay excluded.
+     */
+    private fun dictationWords(said: String): DictationWords {
+        if (isContentWithheld()) return DictationWords()
+        val suggester = SwipeEngineHolder.suggesterOrNull() ?: return DictationWords()
+        val field = currentInputConnection?.let(::readVoiceTargetSnapshot)
+        field?.let(::checkVoicePrivacy)
+        if (isContentWithheld()) return DictationWords()
+        return DictationWordPicker(suggester::isCommonWord, suggester::dictionaryFormOf, latestPersonalKnowledge, latestPersonalModel)
+            .pick(said, textBefore = field?.textToCursor.orEmpty(), textAfter = field?.textFromCursor.orEmpty())
     }
 
     /** One row per dictation, however it ended: counts and times, and none where content is withheld. */

@@ -269,15 +269,17 @@ class VoiceDictationController internal constructor(
     /**
      * [configProvider] supplies the active Gemini voice configuration; [isOrdinaryWord] as in
      * [VoiceTextFormatter.caseFirstWord]; [isContentWithheld]: the field in use now keeps its
-     * content out of storage. Personal vocabulary is restricted to offline recognition.
+     * content out of storage and cloud voice; [dictationWords] picks non-withheld personal
+     * dictionary terms and surrounding field context for Gemini `customVocabulary`.
      */
     constructor(
         context: Context,
         configProvider: () -> LlmConfig,
         isOrdinaryWord: (String) -> Boolean,
         isContentWithheld: () -> Boolean,
+        dictationWords: (String) -> DictationWords = { DictationWords() },
         callback: Callback,
-    ) : this(context, configProvider, isOrdinaryWord, isContentWithheld, callback, Handler(Looper.getMainLooper()))
+    ) : this(context, configProvider, isOrdinaryWord, isContentWithheld, dictationWords, callback, Handler(Looper.getMainLooper()))
 
     // A Handler removes only the callbacks it posted itself, so posting and removal share one.
     private constructor(
@@ -285,6 +287,7 @@ class VoiceDictationController internal constructor(
         configProvider: () -> LlmConfig,
         isOrdinaryWord: (String) -> Boolean,
         isContentWithheld: () -> Boolean,
+        dictationWords: (String) -> DictationWords,
         callback: Callback,
         handler: Handler,
     ) : this(
@@ -294,7 +297,7 @@ class VoiceDictationController internal constructor(
         cancelDelay = { r -> handler.removeCallbacks(r) },
         isOrdinaryWord = isOrdinaryWord,
         isContentWithheld = isContentWithheld,
-        dictationWords = { DictationWords() },
+        dictationWords = dictationWords,
     )
 
     interface Callback {

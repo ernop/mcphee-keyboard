@@ -260,11 +260,11 @@ private class GeminiTranscribeLiveAdapter(
     private var timer: Runnable? = null
 
     override fun startListening(words: List<String>) {
-        if (withheld() || words.isNotEmpty()) throw VoiceStartFailure(VoiceError.PRIVATE)
+        if (withheld()) throw VoiceStartFailure(VoiceError.PRIVATE)
         val setupJson = GeminiTranscribeProtocol.buildSetupJson(
             model = model,
             languageCodes = languageCodes,
-            customVocabulary = emptyList(),
+            customVocabulary = words,
         )
         Log.i(TAG, "VOICE_WS_OPEN vocab=${words.size}")
 

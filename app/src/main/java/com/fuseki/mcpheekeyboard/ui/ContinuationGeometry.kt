@@ -167,7 +167,7 @@ object ContinuationGeometry {
             }
         }
 
-        if (keyStates.values.none { it == KeyVisualState.DEAD_UNPROTECTED }) return null
+        if (keyStates.values.none { it == KeyVisualState.EXACT_LIVE || it == KeyVisualState.DEAD_UNPROTECTED }) return null
 
         val transferStrips = ArrayList<TransferStrip>()
         val visualBoxes = LinkedHashMap<Pair<Int, Int>, Box>(keyStates.size)

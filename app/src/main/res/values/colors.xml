@@ -11,6 +11,8 @@
     <color name="key_special_background">#CFD7E3</color>
     <color name="key_action_background">#1F5FAA</color>
     <color name="key_shift_active">#1F5FAA</color>
+    <color name="key_continuation_live_bg">#D5F2DC</color>
+    <color name="key_continuation_live_border">#1E8E3E</color>
     <color name="key_popup_background">#FFFFFF</color>
     <color name="key_border">#C5CDD9</color>
     <color name="key_shadow">#24000000</color>

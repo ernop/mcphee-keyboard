@@ -543,8 +543,8 @@ class KeyboardSettingsActivity : AppCompatActivity() {
             }
             continuationDescText.text = when (contMode) {
                 PrefsStore.ContinuationCueMode.OFF -> "Off: all letter keys keep neutral styling and fixed borders."
-                PrefsStore.ContinuationCueMode.FADE -> "Fade: after 4+ letters narrow to 1\u20135 exact longer words, unlikely keys fade softly while every key stays tappable at its anchor."
-                PrefsStore.ContinuationCueMode.FADE_AND_EXPAND -> "Fade and expand: fades unlikely keys and grants adjacent exact-next keys a narrow margin strip while keeping every key's core and anchor fixed."
+                PrefsStore.ContinuationCueMode.FADE -> "Green + fade: after 4+ letters narrow to 1\u20135 exact longer words, available next keys highlight in green and unlikely keys fade softly while every key stays tappable at its anchor."
+                PrefsStore.ContinuationCueMode.FADE_AND_EXPAND -> "Green + expand: highlights available next keys in green, fades unlikely keys, and grants adjacent green keys a narrow margin strip while keeping every key's core and anchor fixed."
             }
 
             checkCornerFlick.isChecked = prefsStore.cornerFlickEnabled
