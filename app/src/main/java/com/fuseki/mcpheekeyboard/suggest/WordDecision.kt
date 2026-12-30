@@ -99,6 +99,8 @@ data class WordQuestion(
     val automaticCapitals: Boolean,
     /** Whether the user's automatic shorthands are written out. */
     val expandsShorthands: Boolean,
+    /** Token-level literal intent (e.g., temporary Spell QWERTY or Caps Lock word boundary lock): no automatic rewrites, splits, or continuation cues. */
+    val literal: Boolean = false,
     val profile: String,
     /** The saved forms and shorthands by which [word] was cut out of the text: `w/o` is one word only while it is saved. */
     val forms: PersonalFormIndex,
@@ -128,6 +130,29 @@ internal fun touchedLetters(word: String, presses: List<TapStreamBuffer.Entry>):
 /** [ch] as a capital where [other] is one. */
 internal fun withCaseOf(other: Char, ch: Char): Char = if (other.isUpperCase()) ch.uppercaseChar() else ch.lowercaseChar()
 
+/**
+ * Prefix-continuation summary emitted eagerly by Rust alongside the suggestion row.
+ * Key bit positions match [com.fuseki.mcpheekeyboard.swipe.KeyGeometry.keyIndexOf].
+ */
+@Serializable
+data class ContinuationAdvice(
+    val exactLongerCount: Int,
+    val exactKeys: Int,
+    val possibleKeys: Int,
+    val allLetterKeys: Int,
+) {
+    /** True when the prefix is sparse (1..5 exact longer words) and at least one letter key is safely unprotected. */
+    val hasCue: Boolean
+        get() = exactLongerCount in 1..5 && (possibleKeys and allLetterKeys) != allLetterKeys
+
+    fun isExact(keyIndex: Int): Boolean = keyIndex in 0..25 && (exactKeys and (1 shl keyIndex)) != 0
+
+    fun isPossible(keyIndex: Int): Boolean = keyIndex in 0..25 && (possibleKeys and (1 shl keyIndex)) != 0
+
+    fun isUnprotectedDead(keyIndex: Int): Boolean =
+        hasCue && keyIndex in 0..25 && ((allLetterKeys and (1 shl keyIndex)) != 0) && !isPossible(keyIndex)
+}
+
 /** What the end of a word makes of it ([TapWordSuggester.decide]). */
 class WordDecision(
     val question: WordQuestion,
@@ -135,6 +160,8 @@ class WordDecision(
     val candidates: List<TapSuggestion>,
     /** Null when the rule was not asked: the letters stand whatever else fits, or something else is certain. */
     val verdict: RuleVerdict?,
+    /** Eager prefix-continuation advice when requested with the suggestion row, or null when ineligible/omitted. */
+    val continuation: ContinuationAdvice? = null,
     row: () -> List<TapSuggestion>,
 ) {
     /** What takes the place of the letters; null when they stay as typed. */
@@ -154,7 +181,7 @@ class WordDecision(
     internal fun within(question: WordQuestion, around: (String) -> String): WordDecision {
         fun marked(words: List<TapSuggestion>) = words.map { it.copy(word = around(it.word), label = around(it.label)) }
         val verdict = verdict?.let { it.copy(letters = around(it.letters), other = it.other?.let(around)) }
-        return WordDecision(question, marked(candidates), verdict) { marked(row) }
+        return WordDecision(question, marked(candidates), verdict, continuation) { marked(row) }
     }
 }
 

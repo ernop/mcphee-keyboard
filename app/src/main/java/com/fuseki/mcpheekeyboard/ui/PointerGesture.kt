@@ -2,8 +2,12 @@ package com.fuseki.mcpheekeyboard.ui
 
 import com.fuseki.mcpheekeyboard.ui.KeyboardHitTester.PressCancelReason
 import com.fuseki.mcpheekeyboard.ui.KeyboardHitTester.PressRelease
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 
 /** The contact a press began with. */
 internal data class TouchContactInfo(
@@ -44,6 +48,11 @@ internal sealed class PointerGestureState {
         override val downTimeMs: Long,
         override val contact: TouchContactInfo,
         val swipeEligible: Boolean = false,
+        val flick: MergedFlickTracker? = null,
+        /** True when touch ownership came from a continuation edge transfer (excludes aim training & flick). */
+        val transferredHit: Boolean = false,
+        /** Original pre-transfer owner when [transferredHit] is true. */
+        val originalOwner: Pair<Int, Int>? = null,
     ) : PointerGestureState(), Press {
         override var row: Int = startRow
             private set
@@ -55,6 +64,7 @@ internal sealed class PointerGestureState {
         var repeatCount: Int = 0
         var swipeTotalGridDist: Float = 0f
         val swipeLetterVisits = KeyboardHitTester.LetterKeyVisits(startKey)
+        var resolvedFlick: MergedFlickTracker.FlickResult? = null
 
         val startKeyCode: Int get() = startKey.code
 
@@ -67,11 +77,13 @@ internal sealed class PointerGestureState {
             this.row = row
             this.col = col
             this.key = key
+            flick?.disqualify()
         }
 
         fun cancel() {
             row = -1
             col = -1
+            flick?.disqualify()
         }
     }
 
@@ -271,6 +283,9 @@ internal sealed class PressOutcome {
     /** Types the character selected in its long-press popup. */
     data class TypePopupCharacter(val text: String) : PressOutcome()
 
+    /** Types the character selected by a directional corner/quadrant flick on a merged key. */
+    data class TypeFlickCharacter(val slot: Int, val text: String) : PressOutcome()
+
     /** Hands its slide-typing trace to the decoder. */
     object DecodeSwipe : PressOutcome()
 
@@ -293,20 +308,26 @@ internal sealed class PressOutcome {
 internal fun PointerGestureState.outcomeAt(end: PressEnd, keyUnderFinger: Pair<Int, Int>?): PressOutcome {
     val released = when (this) {
         PointerGestureState.Idle, is PointerGestureState.SpaceTrackpad -> PressOutcome.None
-        is PointerGestureState.KeyPressed -> when (
-            KeyboardHitTester.resolvePressRelease(
-                startKeyCode, row, col, keyUnderFinger, repeated = didRepeat && key.code in KeyCode.REPEATING,
-            )
-        ) {
-            PressRelease.COMMIT -> PressOutcome.TypeKey
-            PressRelease.CANCEL -> PressOutcome.Cancel(
-                when {
-                    end == PressEnd.LIFT -> PressCancelReason.RELEASED_OFF_KEY
-                    keyUnderFinger != null -> PressCancelReason.ROLLOVER_OFF_KEY
-                    else -> PressCancelReason.ROLLOVER_POINTER_MISSING
-                },
-            )
-            PressRelease.NONE -> PressOutcome.None
+        is PointerGestureState.KeyPressed -> when {
+            end == PressEnd.LIFT && resolvedFlick != null && row >= 0 && !didRepeat -> {
+                val r = resolvedFlick!!
+                PressOutcome.TypeFlickCharacter(r.slot, r.character)
+            }
+            else -> when (
+                KeyboardHitTester.resolvePressRelease(
+                    startKeyCode, row, col, keyUnderFinger, repeated = didRepeat && key.code in KeyCode.REPEATING,
+                )
+            ) {
+                PressRelease.COMMIT -> PressOutcome.TypeKey
+                PressRelease.CANCEL -> PressOutcome.Cancel(
+                    when {
+                        end == PressEnd.LIFT -> PressCancelReason.RELEASED_OFF_KEY
+                        keyUnderFinger != null -> PressCancelReason.ROLLOVER_OFF_KEY
+                        else -> PressCancelReason.ROLLOVER_POINTER_MISSING
+                    },
+                )
+                PressRelease.NONE -> PressOutcome.None
+            }
         }
         is PointerGestureState.SpaceLocked -> PressOutcome.TypeKey
         is PointerGestureState.BackspaceSwipe -> if (didRepeat) PressOutcome.None else PressOutcome.TypeKey
@@ -320,9 +341,174 @@ internal fun PointerGestureState.outcomeAt(end: PressEnd, keyUnderFinger: Pair<I
     if (end != PressEnd.SYSTEM_CANCEL) return released
     return when (released) {
         PressOutcome.None -> PressOutcome.None
-        PressOutcome.TypeKey, is PressOutcome.Cancel -> PressOutcome.Cancel(PressCancelReason.SYSTEM_CANCEL)
+        PressOutcome.TypeKey, is PressOutcome.TypeFlickCharacter, is PressOutcome.Cancel ->
+            PressOutcome.Cancel(PressCancelReason.SYSTEM_CANCEL)
         is PressOutcome.TypePopupCharacter -> PressOutcome.Cancel(PressCancelReason.SYSTEM_CANCEL_LONG_PRESS)
         PressOutcome.DecodeSwipe -> PressOutcome.Cancel(PressCancelReason.SYSTEM_CANCEL_SWIPE)
         is PressOutcome.CommitBackspaceScrub, PressOutcome.CancelBackspaceScrub -> PressOutcome.CancelBackspaceScrub
+    }
+}
+
+/**
+ * Pure-Kotlin 2D directional flick classifier for 2-, 3-, and 4-letter merged keys.
+ *
+ * Maps displayed character slots (in [KeyDef.orderedMergedChars] order) to cardinal/quadrant cones
+ * while staying strictly inside the original painted keycap so slide-typing, rollover, and the
+ * 380 ms long-press popup remain intact:
+ * - 2-letter key (`ml`): Left (180°), Right (0°).
+ * - 3-letter key (`yuh`, `okp`, `dfb`): Left (180°), Up (270°), Right (0°); Down unassigned.
+ * - 4-letter 2x2 key (`qw/er`, `ac/zx`, `ij/gv`): NW (225°), NE (315°), SW (135°), SE (45°).
+ */
+internal class MergedFlickTracker(
+    val slots: List<Char>,
+    val uppercase: Boolean,
+    val downX: Float,
+    val downY: Float,
+    val downTimeMs: Long,
+    val boxLeft: Float,
+    val boxTop: Float,
+    val boxRight: Float,
+    val boxBottom: Float,
+    val touchSlopPx: Float,
+) {
+    data class FlickResult(
+        val slot: Int,
+        val character: String,
+        val normalizedR: Float,
+        val pathLen: Float,
+        val peakR: Float,
+        val durationMs: Long,
+    )
+
+    private val keyW: Float = (boxRight - boxLeft).coerceAtLeast(1f)
+    private val keyH: Float = (boxBottom - boxTop).coerceAtLeast(1f)
+    private val targetsDeg: FloatArray = slotDirectionsDeg(slots.size)
+
+    private var prevX: Float = downX
+    private var prevY: Float = downY
+
+    var pathLen: Float = 0f
+        private set
+
+    var peakR: Float = 0f
+        private set
+
+    var disqualified: Boolean = targetsDeg.isEmpty() || !inPaintedBox(downX, downY)
+        private set
+
+    var previewSlot: Int? = null
+        private set
+
+    fun disqualify() {
+        disqualified = true
+        previewSlot = null
+    }
+
+    /**
+     * Records one pointer sample (historical or current) in chronological order.
+     * Returns true when [previewSlot] changed so the caller can invalidate.
+     */
+    fun onSample(x: Float, y: Float, ownedByStartKey: Boolean): Boolean {
+        val prevPreview = previewSlot
+        val stepR = hypot((x - prevX) / keyW, (y - prevY) / keyH)
+        pathLen += stepR
+        prevX = x
+        prevY = y
+
+        val nx = (x - downX) / keyW
+        val ny = (y - downY) / keyH
+        val r = hypot(nx, ny)
+        peakR = max(peakR, r)
+
+        if (!ownedByStartKey || !inPaintedBox(x, y)) {
+            disqualified = true
+            previewSlot = null
+            return prevPreview != null
+        }
+        if (disqualified) {
+            previewSlot = null
+            return prevPreview != null
+        }
+
+        val pixelDist = hypot(x - downX, y - downY)
+        previewSlot = if (
+            r >= MIN_NORMALIZED_R &&
+            pixelDist >= touchSlopPx &&
+            pathLen > 0f &&
+            (r / pathLen) >= MIN_STRAIGHTNESS
+        ) {
+            matchCone(nx, ny)
+        } else {
+            null
+        }
+        return previewSlot != prevPreview
+    }
+
+    /**
+     * Classifies a genuine `PressEnd.LIFT` at ([upX], [upY]) and [upTimeMs].
+     * Feeds the final endpoint sample first so quick DOWN-UP gestures with zero MOVE events still work.
+     */
+    fun classifyLift(
+        upX: Float,
+        upY: Float,
+        upTimeMs: Long,
+        ownedByStartKey: Boolean,
+    ): FlickResult? {
+        onSample(upX, upY, ownedByStartKey)
+        if (disqualified) return null
+        val dtMs = upTimeMs - downTimeMs
+        if (dtMs <= 0L || dtMs > MAX_DURATION_MS) return null
+        val nx = (upX - downX) / keyW
+        val ny = (upY - downY) / keyH
+        val r = hypot(nx, ny)
+        if (r < MIN_NORMALIZED_R) return null
+        val pixelDist = hypot(upX - downX, upY - downY)
+        if (pixelDist < touchSlopPx) return null
+        val tSec = dtMs / 1000f
+        if (r / tSec < MIN_VELOCITY_NORM_PER_SEC) return null
+        if (pathLen <= 0f || (r / pathLen) < MIN_STRAIGHTNESS) return null
+        val slot = matchCone(nx, ny) ?: return null
+        val ch = slots[slot]
+        val text = if (uppercase) ch.uppercaseChar().toString() else ch.lowercaseChar().toString()
+        return FlickResult(
+            slot = slot,
+            character = text,
+            normalizedR = r,
+            pathLen = pathLen,
+            peakR = peakR,
+            durationMs = dtMs,
+        )
+    }
+
+    private fun inPaintedBox(x: Float, y: Float): Boolean =
+        x >= boxLeft && x <= boxRight && y >= boxTop && y <= boxBottom
+
+    private fun matchCone(nx: Float, ny: Float): Int? {
+        if (nx == 0f && ny == 0f) return null
+        var deg = (atan2(ny.toDouble(), nx.toDouble()) * 180.0 / PI).toFloat()
+        if (deg < 0f) deg += 360f
+        for (i in targetsDeg.indices) {
+            val diff = abs(deg - targetsDeg[i])
+            val wrapped = min(diff, 360f - diff)
+            if (wrapped <= CONE_HALF_DEG) return i
+        }
+        return null
+    }
+
+    companion object {
+        const val MAX_DURATION_MS: Long = 220L
+        const val MIN_NORMALIZED_R: Float = 0.28f
+        const val MIN_VELOCITY_NORM_PER_SEC: Float = 1.5f
+        const val MIN_STRAIGHTNESS: Float = 0.82f
+        const val CONE_HALF_DEG: Float = 25f
+
+        fun supportsSlotCount(count: Int): Boolean = count in 2..4
+
+        fun slotDirectionsDeg(count: Int): FloatArray = when (count) {
+            2 -> floatArrayOf(180f, 0f)
+            3 -> floatArrayOf(180f, 270f, 0f)
+            4 -> floatArrayOf(225f, 315f, 135f, 45f)
+            else -> FloatArray(0)
+        }
     }
 }

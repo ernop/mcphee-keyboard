@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard
 import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.suggest.FieldTyping
+import com.fuseki.mcpheekeyboard.suggest.LetterInputOrigin
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.suggest.WordChip
@@ -63,7 +64,7 @@ class WordRowTest {
 
         fun pick(letters: String) = apply {
             for (ch in letters) {
-                typing.typed("$ch", SwipePoint(board.keyX(ch - 'a'), board.keyY(ch - 'a')), fromPopup = true)
+                typing.typed("$ch", SwipePoint(board.keyX(ch - 'a'), board.keyY(ch - 'a')), origin = LetterInputOrigin.POPUP)
                 took("$ch")
             }
         }

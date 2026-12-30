@@ -889,6 +889,7 @@ struct WordQuestionDto {
     kept: bool,
     automatic_capitals: bool,
     expands_shorthands: bool,
+    literal: bool,
     profile: String,
 }
 
@@ -909,6 +910,7 @@ impl WordQuestionDto {
             kept: self.kept,
             automatic_capitals: self.automatic_capitals,
             expands_shorthands: self.expands_shorthands,
+            literal: self.literal,
             profile: self.profile,
             forms,
         }

@@ -43,8 +43,8 @@ class WordEndWiringTest {
             "handleBoundaryCommit(ic, WordEnd.Typed(text), canonicalTap, tapMetrics, eventType)",
         )
         // Before anything else is done with the text as a letter or a sign of its own.
-        assertInOrder("onKeyPress", "if (commitMark(ic, text, keyCode, \"boundary\", canonicalTap, tapMetrics)) return", "typeText(ic, text, keyCode, fromPopup = false,")
-        assertInOrder("onKeyLongPressCommit", "if (commitMark(ic, charText, ", "typeText(ic, charText, keyCode, fromPopup = true,")
+        assertInOrder("onKeyPress", "if (commitMark(ic, text, keyCode, \"boundary\", canonicalTap, tapMetrics)) return", "typeText(ic, text, keyCode, LetterInputOrigin.TAP,")
+        assertInOrder("onKeyLongPressCommit", "if (commitMark(ic, charText, ", "typeText(ic, charText, keyCode, LetterInputOrigin.POPUP,")
     }
 
     /**
@@ -124,12 +124,12 @@ class WordEndWiringTest {
             """\b(commitText|commitTextWithUndoClear|putInAsTouched|putInWord|replaceAroundCaretVerified|commitPlannedReplacement|rewriteWhole)\(|android\.R\.id\.paste\b""",
         )
         val reports = mapOf(
-            "typeText" to "typing.typed(text, canonicalTap, tapToken, fromPopup)\n",
+            "typeText" to "typing.typed(text, canonicalTap, tapToken, effectiveOrigin)\n",
             "writeLetter" to "typing.shows(read)\n",
             "handleBoundaryCommit" to "typing.typed(boundaryText, place = null)\n",
             "tryCommitPunctuationWithAutoSpaceRetract" to "typing.typed(text, canonicalTap)\n",
             "handleDelete" to "if (ok) typing.deletedBeforeCaret()\n",
-            "handleWordDelete" to "typing.deletedAround(before, after) else typing.caretMoved()\n",
+            "handleWordDelete" to "typing.deletedAround(before, after)\n",
             "handleForwardDelete" to "} else if (deleteSignAfterCaret(ic)) {\n            typing.deletedAfterCaret()\n",
             "revertAutoCorrectState" to "typing.tookBack(state.originalWord, state.correctedWord, rules, atCaret = !keepsEnd)\n",
             "onActiveSuggestionClicked" to "typing.tapped(suggestion.word, trailing, slice.charsAfterCursor)\n",
@@ -184,7 +184,7 @@ class WordEndWiringTest {
         assertEquals(changes.keys, functionsWith("typing.becomes("))
         for ((function, change) in changes) assertTrue(function, change in ServiceSource.function(function))
         assertInOrder("replacePlannedVerified", "if (outcome != TextEditPlanner.ReplacementOutcome.APPLIED) {", "} else if (plan.replacement.isNotEmpty()) {", "typing.becomes(")
-        assertInOrder("handleWordDelete", "if (edit == TextEditPlanner.ReplacementOutcome.APPLIED) typing.deletedAround(before, after)", "deleted(edit, before = caret - delStart, after = delEnd - caret)", "deleted(edit, before = beforeLen, after = afterLen)")
+        assertInOrder("handleWordDelete", "val applied = edit == TextEditPlanner.ReplacementOutcome.APPLIED", "typing.deletedAround(before, after)", "deleted(edit, before = caret - delStart, after = delEnd - caret)", "deleted(edit, before = beforeLen, after = afterLen)")
     }
 
     /** By its number in the session, so the session is open before a tap gets one, and what an earlier session counted is forgotten. */
@@ -192,9 +192,9 @@ class WordEndWiringTest {
     fun aLetterGoesToTheRowOfItsTap() {
         assertInOrder(
             "typeText", "if (shouldRecordTelemetry() && !telemetrySessionOpen) openTelemetrySessionIfNeeded()",
-            "tapSurvivalTracker.recordCharTap(", "typing.typed(text, canonicalTap, tapToken, fromPopup)", "tapToken = tapToken,",
+            "tapSurvivalTracker.recordCharTap(", "typing.typed(text, canonicalTap, tapToken, effectiveOrigin)", "tapToken = tapToken,",
         )
-        assertTrue("one picked from a popup is no tap on its key", "fromPopup -> null.also { tapSurvivalTracker.recordPickedChar(letter) }" in ServiceSource.function("typeText"))
+        assertTrue("explicit letter origins are not taps on their key", "effectiveOrigin.isExplicitLetter -> null.also {\n                tapSurvivalTracker.recordPickedChar(letter)" in ServiceSource.function("typeText"))
         assertInOrder("openTelemetrySessionIfNeeded", "tapSurvivalTracker.resetSession()", "typing.startSession()", "telemetrySessionToken = ")
         assertInOrder(
             "recordMeantLetters", "if (!shouldRecordTelemetry() || !telemetrySessionOpen) return",
@@ -295,9 +295,9 @@ class WordEndWiringTest {
         assertEquals(setOf("writeLetter"), functionsWith("typing.read("))
         assertEquals(setOf("writeLetter"), functionsWith("typing.shows("))
         assertEquals(setOf("typeText"), functionsWith(" writeLetter(ic, "))
-        assertEquals(setOf("onKeyPress", "onKeyLongPressCommit"), functionsWith(" typeText(ic, "))
+        assertEquals(setOf("onKeyPress", "onKeyLongPressCommit", "onKeyFlickCommit"), functionsWith(" typeText(ic, "))
         assertInOrder(
-            "typeText", "typing.typed(text, canonicalTap, tapToken, fromPopup)\n",
+            "typeText", "typing.typed(text, canonicalTap, tapToken, effectiveOrigin)\n",
             "if (letter != null && knowsText) writeLetter(ic, letter) else putInAsTouched(ic, text, letter) && knowsText\n",
         )
         assertInOrder("writeLetter", "localShadow.type(letter.toString())\n", "typing.read(", "putInWord(", "localShadow.replaceWord(word, read, forms)\n", "typing.shows(read)\n")

@@ -174,6 +174,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         fun onDismissTransientNotice()
         fun onToggleLayoutChanger()
         fun onQuickSwapPreviousLayout()
+        fun onToggleSpellMode(downMonoMs: Long? = null) {}
 
         fun onEditCommand(command: EditCommand)
         fun onToggleNavPad()
@@ -268,8 +269,14 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private val editButtons: Map<EditCommand, TextView>
     private var lastEditingState: EditingRowState? = null
 
+    private val bodyRow: LinearLayout
+    private val upperBand: LinearLayout
     private val upperToolScroll: HorizontalScrollView
     private val upperToolRow: LinearLayout
+    private val spellBtn: TextView
+    private val spellBg: GradientDrawable
+    private var lastSpellDownMonoMs: Long? = null
+    private var showSpellButtonState: Boolean = false
     private val statusBtn: TextView
     private val statusBg: GradientDrawable
     private val writerBtn: TextView
@@ -363,6 +370,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val activeClipPanel: Boolean,
         val activeLayoutChanger: Boolean,
         val activeLayoutCode: String,
+        val showSpellButton: Boolean,
+        val spellModeActive: Boolean,
         val voiceSession: VoiceSessionSnapshot,
         val voiceMode: VoiceDeckMode,
         val hasLastDictation: Boolean,
@@ -416,7 +425,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
         addView(edits, LayoutParams(LayoutParams.MATCH_PARENT, editHeightPx))
 
-        val bodyRow = LinearLayout(context).apply {
+        bodyRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
@@ -428,7 +437,11 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
         bodyRow.addView(mainColumn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
-        // --- Row 1 (64dp): primary tools + scrollable cursor controls ---
+        // --- Row 1 (64dp): scrollable primary tools + pinned Spell cell beside KB rail ---
+        upperBand = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         upperToolRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -446,7 +459,33 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(upperToolRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
-        mainColumn.addView(upperToolScroll, LayoutParams(LayoutParams.MATCH_PARENT, toolRowHeightPx))
+        upperBand.addView(upperToolScroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+
+        spellBg = makeDrawable()
+        spellBtn = makeTileBtn("Spell", spellBg, textPrimary, textSp = 13.5f, bold = true) {
+            val down = lastSpellDownMonoMs
+            lastSpellDownMonoMs = null
+            listener?.onToggleSpellMode(down)
+        }.apply {
+            contentDescription = "Literal word"
+            visibility = View.GONE
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> lastSpellDownMonoMs = event.eventTime
+                    MotionEvent.ACTION_CANCEL -> lastSpellDownMonoMs = null
+                }
+                false
+            }
+        }
+        styleChip(spellBtn, spellBg, specialSurface, textPrimary, bold = true, stroke = keyBorderColor)
+        upperBand.addView(
+            spellBtn,
+            LayoutParams(dp(52), toolTileHeightPx).apply {
+                marginStart = dp(2)
+                marginEnd = rowPadH
+            },
+        )
+        mainColumn.addView(upperBand, LayoutParams(LayoutParams.MATCH_PARENT, toolRowHeightPx))
 
         statusBg = makeDrawable()
         statusBtn = makeTileBtn("McP", statusBg, textPrimary, textSp = 15f, bold = true) {
@@ -837,15 +876,21 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         toolRowHeightPx = dp(clamped)
         toolTileHeightPx = (toolRowHeightPx - dp(6)).coerceAtLeast(dp(26))
 
-        (upperToolScroll.layoutParams as? LayoutParams)?.let { lp ->
+        (upperBand.layoutParams as? LayoutParams)?.let { lp ->
             lp.height = toolRowHeightPx
-            upperToolScroll.layoutParams = lp
+            upperBand.layoutParams = lp
         }
         val tileViews = primaryToolViews + listOf(delBeforeBtn, delAfterBtn, jumpEndBtn)
         for (v in tileViews) {
             val lp = v.layoutParams ?: continue
             lp.height = toolTileHeightPx
             v.layoutParams = lp
+        }
+        if (spellBtn.parent === upperBand) {
+            (spellBtn.layoutParams as? LayoutParams)?.let { lp ->
+                lp.height = toolTileHeightPx
+                spellBtn.layoutParams = lp
+            }
         }
         (midWordDiv.layoutParams as? LayoutParams)?.let { lp ->
             lp.height = (toolTileHeightPx * 0.62f).toInt().coerceAtLeast(dp(16))
@@ -871,11 +916,12 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val showUpper = !voiceActive && showToolRowPref
         val showLower = !voiceActive && showSuggestionRowPref
         setVis(voiceDeck, if (voiceActive) View.VISIBLE else View.GONE)
-        setVis(upperToolScroll, if (showUpper) View.VISIBLE else View.GONE)
+        setVis(upperBand, if (showUpper) View.VISIBLE else View.GONE)
         setVis(lowerBand, if (showLower) View.VISIBLE else View.GONE)
         setVis(midDivider, if (showUpper && showLower) View.VISIBLE else View.GONE)
         val bothHidden = !voiceActive && !showUpper && !showLower
         setVis(sideDivider, if (bothHidden) View.GONE else View.VISIBLE)
+        placeSpellButton(voiceActive = voiceActive, showUpper = showUpper, showLower = showLower)
 
         val targetHeight = editHeightPx + when {
             voiceActive -> rowHeightPx * 2 + strokeThinPx * 2
@@ -922,6 +968,63 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             sideChooserChevronText.layoutParams = chevLp
         }
         requestLayout()
+    }
+
+    /** Keeps the pinned Spell cell immediately left of the KB chooser rail across all row visibility modes. */
+    private fun placeSpellButton(voiceActive: Boolean, showUpper: Boolean, showLower: Boolean) {
+        val visible = !voiceActive && showSpellButtonState
+        setVis(spellBtn, if (visible) View.VISIBLE else View.GONE)
+        val targetParent: LinearLayout
+        val targetIndex: Int
+        val targetLp: LayoutParams
+        when {
+            showUpper -> {
+                targetParent = upperBand
+                targetIndex = -1
+                targetLp = LayoutParams(dp(52), toolTileHeightPx).apply {
+                    marginStart = dp(2)
+                    marginEnd = rowPadH
+                }
+                spellBtn.textSize = 13.5f
+                spellBtn.setPadding(dp(3), 0, dp(3), 0)
+            }
+            showLower -> {
+                targetParent = lowerBand
+                targetIndex = -1
+                targetLp = LayoutParams(dp(52), tileHeightPx).apply {
+                    marginStart = dp(2)
+                    marginEnd = rowPadH
+                }
+                spellBtn.textSize = 13.5f
+                spellBtn.setPadding(dp(3), 0, dp(3), 0)
+            }
+            else -> {
+                targetParent = bodyRow
+                targetIndex = bodyRow.indexOfChild(sideChooserBtn).coerceAtLeast(0)
+                targetLp = LayoutParams(LayoutParams.WRAP_CONTENT, dp(24)).apply {
+                    marginStart = dp(4)
+                    marginEnd = dp(2)
+                }
+                spellBtn.textSize = 12f
+                spellBtn.setPadding(dp(8), 0, dp(8), 0)
+            }
+        }
+        val currentParent = spellBtn.parent as? LinearLayout
+        if (currentParent !== targetParent) {
+            currentParent?.removeView(spellBtn)
+            if (targetIndex in 0..targetParent.childCount) {
+                targetParent.addView(spellBtn, targetIndex, targetLp)
+            } else {
+                targetParent.addView(spellBtn, targetLp)
+            }
+        } else {
+            val lp = spellBtn.layoutParams as? LayoutParams
+            if (lp == null || lp.width != targetLp.width || lp.height != targetLp.height ||
+                lp.marginStart != targetLp.marginStart || lp.marginEnd != targetLp.marginEnd
+            ) {
+                spellBtn.layoutParams = targetLp
+            }
+        }
     }
 
     private fun applyLetterSizedTileWidths(viewportW: Int) {
@@ -1021,6 +1124,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         activeClipPanel: Boolean,
         activeLayoutChanger: Boolean,
         activeLayoutCode: String,
+        showSpellButton: Boolean = false,
+        spellModeActive: Boolean = false,
         transientNotice: String? = null,
         voiceSession: VoiceSessionSnapshot = VoiceSessionSnapshot(),
         hasLastDictation: Boolean = false,
@@ -1053,6 +1158,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             activeClipPanel = activeClipPanel,
             activeLayoutChanger = activeLayoutChanger,
             activeLayoutCode = activeLayoutCode,
+            showSpellButton = showSpellButton,
+            spellModeActive = spellModeActive,
             voiceSession = voiceSession,
             voiceMode = voiceMode,
             hasLastDictation = hasLastDictation,
@@ -1073,7 +1180,11 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         lastRenderSignature = signature
         runtimeStatus = runtimeState.status
 
-        // 1. Style fixed primary Row 1 buttons + Right KB chooser rail
+        // 1. Style fixed primary Row 1 buttons + Right KB chooser rail + pinned Spell toggle
+        if (showSpellButtonState != showSpellButton) {
+            showSpellButtonState = showSpellButton
+            applyRowVisibilityLayout()
+        }
         renderFixedButtons(
             runtimeStatus = runtimeState.status,
             analysis = analysis,
@@ -1083,6 +1194,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             activeClipPanel = activeClipPanel,
             activeLayoutChanger = activeLayoutChanger,
             activeLayoutCode = activeLayoutCode,
+            spellModeActive = spellModeActive,
             voiceListening = voiceSession.isCapturing,
         )
 
@@ -1455,6 +1567,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         activeClipPanel: Boolean,
         activeLayoutChanger: Boolean,
         activeLayoutCode: String,
+        spellModeActive: Boolean,
         voiceListening: Boolean,
     ) {
         val issueCount = analysis?.issues?.size ?: 0
@@ -1519,6 +1632,17 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         ImageViewCompat.setImageTintList(
             micBtn,
             ColorStateList.valueOf(if (voiceListening) textOnAccent else textPrimary),
+        )
+
+        spellBtn.isSelected = spellModeActive
+        spellBtn.contentDescription = if (spellModeActive) "Literal word active" else "Literal word"
+        styleChip(
+            spellBtn,
+            spellBg,
+            if (spellModeActive) accentColor else specialSurface,
+            if (spellModeActive) textOnAccent else textPrimary,
+            bold = true,
+            stroke = if (spellModeActive) null else keyBorderColor,
         )
 
         sideChooserCodeText.text = activeLayoutCode

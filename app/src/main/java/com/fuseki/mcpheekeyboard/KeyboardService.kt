@@ -75,6 +75,8 @@ import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
 import com.fuseki.mcpheekeyboard.mcphee.FieldEditClock
 import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
 import com.fuseki.mcpheekeyboard.mcphee.KeystrokeEchoes
+import com.fuseki.mcpheekeyboard.mcphee.LiteralChoiceTracker
+import com.fuseki.mcpheekeyboard.mcphee.LiteralQwertySession
 import com.fuseki.mcpheekeyboard.mcphee.OwnSelections
 import com.fuseki.mcpheekeyboard.mcphee.PrivateTexts
 import com.fuseki.mcpheekeyboard.mcphee.Rewrite
@@ -100,7 +102,9 @@ import com.fuseki.mcpheekeyboard.mcphee.UnexpectedSelectionLog
 import com.fuseki.mcpheekeyboard.mcphee.WordDeleteMode
 import com.fuseki.mcpheekeyboard.mcphee.WordEnd
 import com.fuseki.mcpheekeyboard.mcphee.resolveShiftUpLevel
+import com.fuseki.mcpheekeyboard.suggest.ContinuationAdvice
 import com.fuseki.mcpheekeyboard.suggest.FieldTyping
+import com.fuseki.mcpheekeyboard.suggest.LetterInputOrigin
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.RuleVerdict
 import com.fuseki.mcpheekeyboard.suggest.ActiveWordSlice
@@ -270,6 +274,9 @@ class KeyboardService :
     private val currentMessageId: String get() = messageIdentity.currentId
     private var currentWordSeq: Int = 1
     private val tapSurvivalTracker = TapSurvivalTracker()
+    private val literalQwertySession = LiteralQwertySession()
+    private val literalChoiceTracker = LiteralChoiceTracker()
+    private var lastShownContinuationKey: String? = null
     private lateinit var postureTracker: DevicePostureTracker
     private val feedbackLatency = FeedbackLatencyClock()
     private var lastRecordedRevisionKey: String? = null
@@ -661,6 +668,9 @@ class KeyboardService :
         currentFieldIsPassword = refreshedPolicy.isPasswordField
         currentFieldIsIncognito = refreshedPolicy.isIncognitoField
         currentFieldDisabledReason = refreshedPolicy.disabledReason
+        if (prevConfig != null && prevConfig.qwertyDesign != nextConfig.qwertyDesign) {
+            finishLiteralQwerty(literalQwertySession.exit("exit_layer"), refreshBoard = false)
+        }
         applyPrefsToViews()
         syncDrawerVisibility()
         renderUtilityBar()
@@ -1027,6 +1037,8 @@ class KeyboardService :
         }
         currentInputType = newInputType
         if (fieldChanged) {
+            finishLiteralQwerty(literalQwertySession.exit("exit_field"), refreshBoard = false)
+            literalChoiceTracker.clearUnknown()
             openTelemetrySessionIfNeeded(openReason = "field_start")
         }
         val endedWriterAutoReturn = WriterHandoff.autoReturnGate.onInputStart(
@@ -1047,7 +1059,9 @@ class KeyboardService :
             kb.setQwertyDesign(activeDesign)
             kb.setLayout(pendingLayout)
             kb.setEnterLabel(pendingEnterLabel)
-            kb.setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
+            kb.setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword && !literalQwertySession.isBoardActive)
+            kb.setCornerFlickEnabled(prefsStore.cornerFlickEnabled && !literalQwertySession.isBoardActive)
+            kb.setContinuationCueMode(prefsStore.continuationCueMode)
         }
         shiftState.onStartInput(sameField)
         updateShiftDisplay()
@@ -1215,6 +1229,7 @@ class KeyboardService :
             inputGeneration++
             feedbackLatency.onInput(SystemClock.uptimeMillis())
             advanceWordBoundary()
+            finishLiteralQwerty(literalQwertySession.exit("exit_field"))
             clearActiveSuggestions(clearNextWords = true)
             editSession.onCaretMoved()
             typing.caretMoved()
@@ -1309,6 +1324,9 @@ class KeyboardService :
         closeTelemetrySession(currentInputConnection, closeReason = "view_finish")
         refreshTouchCalibrationAsync(force = false)
         setAsideVoiceDictation()
+        finishLiteralQwerty(literalQwertySession.exit("exit_field"), refreshBoard = false)
+        literalChoiceTracker.clearUnknown()
+        updateContinuationAdvice(null)
         keyboardView?.dismissPopups()
         invalidateLocalTypingState()
         analyzeJob?.cancel()
@@ -1447,7 +1465,70 @@ class KeyboardService :
 
     private fun advanceWordBoundary() {
         tapSurvivalTracker.clearActiveWord()
+        literalChoiceTracker.clearUnknown()
+        literalQwertySession.clearTokenFlagsOnly()
         currentWordSeq++
+    }
+
+    private fun emitLiteralChoiceOutcomes(outcomes: List<LiteralChoiceTracker.ChoiceOutcome>) {
+        if (outcomes.isEmpty()) return
+        for (o in outcomes) {
+            recordUiTelemetry(
+                controlId = "literal_choice",
+                action = o.action,
+                settingSummary = o.sourceEventType,
+                targetOperationId = o.keyOperationId,
+                includeActiveWord = false,
+            )
+        }
+    }
+
+    private fun finishLiteralQwerty(
+        exitRecord: LiteralQwertySession.ExitRecord?,
+        refreshBoard: Boolean = true,
+    ) {
+        if (exitRecord == null) return
+        val elapsedMs = (SystemClock.uptimeMillis() - exitRecord.enteredMonoMs).coerceAtLeast(0L)
+        recordUiTelemetry(
+            controlId = "literal_qwerty",
+            action = exitRecord.action,
+            settingSummary = "base=${exitRecord.baseDesign.id};letters=${exitRecord.lettersTyped};mid=${if (exitRecord.startedMidWord) 1 else 0};ms=$elapsedMs",
+            operationId = TelemetryIds.newOperationId("lq"),
+            targetOperationId = exitRecord.entryOperationId,
+            includeActiveWord = false,
+        )
+        if (refreshBoard) {
+            applyPrefsToViews()
+            renderStrip()
+        }
+    }
+
+    private fun updateContinuationAdvice(advice: ContinuationAdvice?) {
+        val effective = advice?.takeIf {
+            it.hasCue && prefsStore.continuationCueMode != PrefsStore.ContinuationCueMode.OFF
+        }
+        keyboardView?.setContinuationAdvice(effective)
+        val key = effective?.let {
+            "${it.exactLongerCount}:${it.exactKeys}:${it.possibleKeys}:${prefsStore.continuationCueMode.id}"
+        }
+        if (key != lastShownContinuationKey) {
+            if (effective != null) {
+                recordUiTelemetry(
+                    controlId = "continuation",
+                    action = "shown",
+                    settingSummary = "n=${effective.exactLongerCount};ex=${effective.exactKeys};po=${effective.possibleKeys};all=${effective.allLetterKeys};m=${prefsStore.continuationCueMode.id}",
+                    includeActiveWord = false,
+                )
+            } else if (lastShownContinuationKey != null) {
+                recordUiTelemetry(
+                    controlId = "continuation",
+                    action = "cleared",
+                    settingSummary = "m=${prefsStore.continuationCueMode.id}",
+                    includeActiveWord = false,
+                )
+            }
+            lastShownContinuationKey = key
+        }
     }
 
     private fun applyTapSurvival(update: TapSurvivalTracker.SurvivalUpdate) {
@@ -2128,35 +2209,45 @@ class KeyboardService :
                     null
                 }
                 if (commitMark(ic, text, keyCode, "boundary", canonicalTap, tapMetrics)) return
-                typeText(ic, text, keyCode, fromPopup = false, canonicalTap, tapMetrics)
+                typeText(ic, text, keyCode, LetterInputOrigin.TAP, canonicalTap, tapMetrics)
                 maybeAutoReturnFromSymbols(text, charBeforeSymbolCommit)
             }
         }
     }
 
-    /** Puts [text] into the field, tapped or picked [fromPopup]; a letter as the word is read with it ([writeLetter]). */
+    /** Puts [text] into the field with [origin]; a letter as the word is read with it ([writeLetter]). */
     private fun typeText(
         ic: InputConnection,
         text: String,
         keyCode: Int,
-        fromPopup: Boolean,
+        origin: LetterInputOrigin,
         canonicalTap: SwipePoint?,
         tapMetrics: KeyboardView.KeyTapMetrics?,
     ) {
         val touchedBefore = touchedWord()
         val suggestionsBefore = if (shouldRecordTelemetry()) offeredWords else emptyList()
         val letter = text.singleOrNull()?.takeIf(TapWordSuggester::isWordChar)
+        val effectiveOrigin = if (origin == LetterInputOrigin.TAP && literalQwertySession.isBoardActive && letter != null) {
+            LetterInputOrigin.SPELL
+        } else {
+            origin
+        }
+        val keyOpId = if (letter != null && effectiveOrigin.isExplicitLetter) TelemetryIds.newOperationId("lc") else null
         keyboardView?.setInActiveTapWord(letter != null)
         val tapToken = when {
             letter == null -> null.also { advanceWordBoundary() }
-            fromPopup -> null.also { tapSurvivalTracker.recordPickedChar(letter) }
+            effectiveOrigin.isExplicitLetter -> null.also {
+                tapSurvivalTracker.recordPickedChar(letter)
+                literalChoiceTracker.recordLetter(letter, keyOpId, effectiveOrigin.eventType)
+            }
             else -> {
                 // The tokens are counted from the opening of the session, so it opens before the tap gets one.
                 if (shouldRecordTelemetry() && !telemetrySessionOpen) openTelemetrySessionIfNeeded()
+                literalChoiceTracker.recordLetter(letter, null, null)
                 tapSurvivalTracker.recordCharTap(letter, keyLetters = tapMetrics?.mergedChars ?: text)
             }
         }
-        typing.typed(text, canonicalTap, tapToken, fromPopup)
+        typing.typed(text, canonicalTap, tapToken, effectiveOrigin)
         captureWaypointIfNeeded(ic, EditActivity.TYPING)
         val unread = changedLetters?.takeIf { fieldEdits.unchangedSince(it.mark) }
         val knowsText = localTypingSynced && !hasSelection
@@ -2164,18 +2255,26 @@ class KeyboardService :
         noteFieldMutated(EditActivity.TYPING, mutated = false)
         // What is typed behind them leaves the changed letters where they are.
         if (changedLetters === unread) changedLetters = unread?.copy(mark = fieldEdits.mark())
+        if (letter != null) {
+            val inCapsOnMerged = board.hasMergedKeys && shiftState.mode == ShiftMode.CAPS_LOCK
+            literalQwertySession.onLetterTyped(inCapsLockOnMergedBoard = inCapsOnMerged)
+        }
         recordKeyTelemetry(
-            eventType = if (fromPopup) "long_press" else "tap",
+            eventType = effectiveOrigin.eventType,
             keyCode = keyCode,
             keyLabel = text,
             canonicalTap = canonicalTap,
             activeWordBefore = touchedBefore,
             suggestions = suggestionsBefore,
             tapMetrics = tapMetrics,
+            operationId = keyOpId,
             tapToken = tapToken,
         )
         shiftState.onCharacterCommitted()
         updateShiftDisplay()
+        if (letter == null && text.length == 1) {
+            finishLiteralQwerty(literalQwertySession.onWordBoundaryCommitted())
+        }
         if (isKnown) {
             if (letter != null) {
                 val run = localShadow.run
@@ -2308,7 +2407,38 @@ class KeyboardService :
         setAsideVoiceDictation()
         suppressedReSuggest = null
         if (commitMark(ic, charText, keyCode, "long_press", canonicalTap, tapMetrics)) return
-        typeText(ic, charText, keyCode, fromPopup = true, canonicalTap, tapMetrics)
+        typeText(ic, charText, keyCode, LetterInputOrigin.POPUP, canonicalTap, tapMetrics)
+    }
+
+    override fun onKeyFlickCommit(
+        charText: String,
+        slot: Int,
+        canonicalTap: SwipePoint?,
+        tapMetrics: KeyboardView.KeyTapMetrics?,
+    ) {
+        val ic = currentInputConnection ?: return
+        val keyCode = charText.firstOrNull()?.code ?: 0
+        publishTrainerKey(keyCode, charText, tapMetrics)
+        inputGeneration++
+        refreshJob?.cancel()
+        refreshJob = null
+        setAsideVoiceDictation()
+        suppressedReSuggest = null
+        typeText(ic, charText, keyCode, LetterInputOrigin.FLICK, canonicalTap, tapMetrics)
+    }
+
+    override fun onContinuationTransfer(
+        originalKeyCode: Int,
+        finalKeyCode: Int,
+        exactLongerCount: Int,
+        modeId: String,
+    ) {
+        recordUiTelemetry(
+            controlId = "continuation",
+            action = "transfer",
+            settingSummary = "orig=$originalKeyCode;final=$finalKeyCode;n=$exactLongerCount;m=$modeId",
+            includeActiveWord = false,
+        )
     }
 
     override fun onCursorStep(deltaChars: Int, tapMetrics: KeyboardView.KeyTapMetrics?) {
@@ -2771,6 +2901,12 @@ class KeyboardService :
             )
         }
         val applied = editOutcome.editorAccepted
+        if (applied) {
+            emitLiteralChoiceOutcomes(literalChoiceTracker.onWordFinalized(true, suggestion.word))
+            finishLiteralQwerty(literalQwertySession.onWordBoundaryCommitted())
+        } else {
+            literalChoiceTracker.clearUnknown()
+        }
         offerNextWords(suggestion.word, stands = applied && addSpace)
         if (!applied) scheduleSuggestionRefresh(delayMs = 0L)
         val outcome = editOutcome.code
@@ -3916,6 +4052,65 @@ class KeyboardService :
         switchQwertyDesignLive(target, controlName = "strip_layout_quick_swap", action = "swap_prev")
     }
 
+    override fun onToggleSpellMode(downMonoMs: Long?) {
+        if (currentFieldIsPassword || activeTrainerSpec != null) return
+        if (literalQwertySession.isBoardActive) {
+            inputGeneration++
+            refreshJob?.cancel()
+            refreshJob = null
+            finishLiteralQwerty(literalQwertySession.exitByToggle(), refreshBoard = true)
+            scheduleSuggestionRefresh(delayMs = 0L)
+            return
+        }
+        if (!chosenLayoutHasMergedKeys) return
+        setAsideVoiceDictation()
+        if (drawerMode != DrawerMode.KEYS) {
+            drawerMode = DrawerMode.KEYS
+            syncDrawerVisibility()
+        }
+        ensureQwertyVisibleIfNeeded()
+
+        // Mid-word activation freezes the visible active token (never substitutes first printed key or pre-replaces selection).
+        val forms = latestPersonalKnowledge.formIndex
+        val activeSlice = if (!hasSelection) {
+            if (localTypingSynced && localShadow.isSettled(forms)) {
+                localShadow.activeWord(forms)?.let { ActiveWordSlice(it, it.length, 0) }
+            } else {
+                currentInputConnection?.let { ic -> wordAtCaret(ic, forms) }
+            }
+        } else {
+            null
+        }
+        if (activeSlice != null) {
+            typing.freezeActiveToken(activeSlice.word, activeSlice.charsBeforeCursor)
+        }
+        val nowMono = SystemClock.uptimeMillis()
+        val opId = TelemetryIds.newOperationId("lq")
+        val base = prefsStore.qwertyDesign
+        literalQwertySession.enter(
+            baseDesign = base,
+            hasActiveWord = activeSlice != null,
+            operationId = opId,
+            nowMonoMs = nowMono,
+            downMonoMs = downMonoMs,
+        )
+        val downDelta = downMonoMs?.let { (nowMono - it).coerceAtLeast(0L) } ?: -1L
+        recordUiTelemetry(
+            controlId = "literal_qwerty",
+            action = "enter",
+            settingSummary = "base=${base.id};mid=${if (activeSlice != null) 1 else 0};downMs=$downDelta",
+            operationId = opId,
+            includeActiveWord = false,
+        )
+        inputGeneration++
+        refreshJob?.cancel()
+        refreshJob = null
+        updateContinuationAdvice(null)
+        applyPrefsToViews()
+        renderStrip()
+        scheduleSuggestionRefresh(delayMs = 0L)
+    }
+
     override fun onSelectQwertyDesign(design: PrefsStore.QwertyDesign) {
         if (prefsStore.qwertyDesign == design) {
             ensureQwertyVisibleIfNeeded()
@@ -4077,6 +4272,7 @@ class KeyboardService :
             drawerMode = DrawerMode.KEYS
             syncDrawerVisibility()
         }
+        finishLiteralQwerty(literalQwertySession.exit("cancel"))
         takeNoticeAway()
         val recoveredDraft = voiceDraftStore.draft
         if (recoveredDraft != null) {
@@ -5842,6 +6038,7 @@ class KeyboardService :
         if (!ic.performContextMenuAction(android.R.id.paste)) return EditOutcome.REJECTED
         // Also of a private clip: its words are kept in memory only.
         repo.primaryClipText()?.let(typing::putIn)
+        finishLiteralQwerty(literalQwertySession.exit("cancel"))
         return EditOutcome.DISPATCHED
     }
 
@@ -5946,10 +6143,12 @@ class KeyboardService :
 
     private fun effectiveQwertyDesign(): PrefsStore.QwertyDesign {
         val chosen = activeTrainerSpec?.design ?: prefsStore.qwertyDesign
-        return if (currentFieldIsPassword && KeyboardLayout.computeKeyGeometry(chosen).hasMergedKeys) {
-            PrefsStore.QwertyDesign.QWERTY_CLASSIC
-        } else {
-            chosen
+        return when {
+            literalQwertySession.isBoardActive && !currentFieldIsPassword && activeTrainerSpec == null ->
+                PrefsStore.QwertyDesign.QWERTY_CLASSIC
+            currentFieldIsPassword && KeyboardLayout.computeKeyGeometry(chosen).hasMergedKeys ->
+                PrefsStore.QwertyDesign.QWERTY_CLASSIC
+            else -> chosen
         }
     }
 
@@ -5985,7 +6184,9 @@ class KeyboardService :
                 delete = prefsStore.shiftUpLevelsDelete,
             )
             setHeightScale(prefsStore.heightPreset.scale)
-            setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
+            setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword && !literalQwertySession.isBoardActive)
+            setCornerFlickEnabled(prefsStore.cornerFlickEnabled && !literalQwertySession.isBoardActive)
+            setContinuationCueMode(prefsStore.continuationCueMode)
             applyTouchAdaptation()
             val kbH = currentKeyboardHeightPx()
             mcpheePanelView?.setPanelHeightPx(kbH)
@@ -6191,6 +6392,7 @@ class KeyboardService :
             val ok = composingWord.backspace(ic) ?: deleteSignBeforeCaret(ic)
             if (ok) typing.deletedBeforeCaret()
             applyTapSurvival(tapSurvivalTracker.onSingleBackspaceIfApplied(ok))
+            literalChoiceTracker.onSingleBackspace(ok)?.let { emitLiteralChoiceOutcomes(listOf(it)) }
             ok
         }
         if (deletedOk) {
@@ -6207,6 +6409,7 @@ class KeyboardService :
         if (!deletedSelection && deletedOk && localTypingSynced && localShadow.hasRun) {
             localShadow.deleteLast()
             recordExpectedSelectionDelta(-1)
+            literalQwertySession.onBackspace(activeWordNowEmpty = !localShadow.hasRun)
             // A trimmed run can need text from before the kept span; the field read below gives it.
             if (localShadow.hasRun && localShadow.isSettled(latestPersonalKnowledge.formIndex)) {
                 val curW = localShadow.run
@@ -6216,6 +6419,8 @@ class KeyboardService :
                 scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
                 return
             }
+        } else if (deletedOk && !deletedSelection) {
+            literalQwertySession.onBackspace(activeWordNowEmpty = touchedBefore.isNullOrEmpty() || touchedBefore.length <= 1)
         }
         invalidateLocalTypingState()
         finishDeleteUpdateAsync(hadTransientStripState)
@@ -6431,12 +6636,17 @@ class KeyboardService :
         }
         // What was typed, by the keys: so the recording and the learned key centers call the word, whatever was read for them.
         val touched = currentWord?.let { typing.touched(it) }
+        val boundaryRules = if (literalQwertySession.isLiteralAtBoundary && !rules.literalWord) {
+            rules.copy(literalWord = true)
+        } else {
+            rules
+        }
         val askedAt = SystemClock.uptimeMillis()
-        val decision = currentWord?.let { typing.atEnd(end, it, localPrefixClause, rules, cachedContextSnapshot) }
+        val decision = currentWord?.let { typing.atEnd(end, it, localPrefixClause, boundaryRules, cachedContextSnapshot) }
         val boundaryScoreLatencyMs = SystemClock.uptimeMillis() - askedAt
         val currentSuggestions = when {
             decision != null -> decision.candidates
-            currentWord != null -> typing.offered(currentWord, localPrefixClause, rules)
+            currentWord != null -> typing.offered(currentWord, localPrefixClause, boundaryRules)
             else -> emptyList()
         }
 
@@ -6580,6 +6790,13 @@ class KeyboardService :
             noteFieldMutated(EditActivity.TYPING, mutated = autoApplied || ended)
             if (ended) {
                 if (autoEdit.leftTheText) recordWordAsRead(touched, currentWord, textBeforeForContext, offeredWords, stands = true)
+                emitLiteralChoiceOutcomes(
+                    literalChoiceTracker.onWordFinalized(
+                        applied = autoEdit == TextEditPlanner.ReplacementOutcome.APPLIED || endedAsItStood,
+                        finalWord = if (endedAsItStood) currentWord else candidate.word,
+                    ),
+                )
+                finishLiteralQwerty(literalQwertySession.onWordBoundaryCommitted())
                 if (end is WordEnd.Enter && end != WordEnd.Enter.ACTION) {
                     capturePostEditWaypoint(ic, reason = "newline")
                 } else if (boundaryText == " " && lastCharBeforeBoundary != null && lastCharBeforeBoundary in SENTENCE_PUNCT) {
@@ -6682,6 +6899,8 @@ class KeyboardService :
             recordWordAsRead(touched, currentWord, textBeforeForContext, offeredWords, stands = boundaryCommitted)
             if (boundaryCommitted) {
                 typing.stays()
+                emitLiteralChoiceOutcomes(literalChoiceTracker.onWordFinalized(true, currentWord))
+                finishLiteralQwerty(literalQwertySession.onWordBoundaryCommitted())
                 currentWordSeq++
                 if (boundaryText == " ") {
                     updateRetrospectiveCollisionAfterSpace(
@@ -6697,7 +6916,11 @@ class KeyboardService :
         } else {
             tapSurvivalTracker.clearActiveWord()
             // Enter ends what was typed also where no word was read.
-            if (boundaryCommitted && end is WordEnd.Enter) currentWordSeq++
+            if (boundaryCommitted) {
+                literalChoiceTracker.clearUnknown()
+                finishLiteralQwerty(literalQwertySession.onWordBoundaryCommitted())
+                if (end is WordEnd.Enter) currentWordSeq++
+            }
             if (boundaryText != " ") {
                 pendingRetroCollision = null
                 pendingRetrospectiveCheck = null
@@ -6829,6 +7052,7 @@ class KeyboardService :
         contentWithheld = isContentWithheld(),
         isDrill = activeTrainerSpec != null,
         lettersFollow = lettersFollow(),
+        literalWord = literalQwertySession.isLiteralWhileTyping,
         profile = currentProfile,
         forms = latestPersonalKnowledge.formIndex,
     )
@@ -7027,7 +7251,7 @@ class KeyboardService :
         }
         val question = typing.question(slice, before.dropLast(slice.charsBeforeCursor), wordRules())
         offer(
-            suggester.decide(question, cachedContextSnapshot),
+            suggester.decide(question, cachedContextSnapshot, includeRow = true),
             slice,
             beforeSuffix = TextEditPlanner.ActiveSuggestionBinding.captureBeforeSuffix(before, slice.charsBeforeCursor),
             caret = liveCaret,
@@ -7047,6 +7271,17 @@ class KeyboardService :
             generation = inputGeneration,
             offeredWords = offeredWords,
         )
+        val eligibleAdvice = decision.continuation?.takeIf {
+            !at.isMidWord &&
+                !isContentWithheld() &&
+                !currentFieldIsPassword &&
+                activeTrainerSpec == null &&
+                !literalQwertySession.isLiteralWhileTyping &&
+                !hasSelection &&
+                lastSwipeState == null &&
+                keyboardView?.currentLayout == KeyboardLayout.QWERTY
+        }
+        updateContinuationAdvice(eligibleAdvice)
     }
 
     /** For a word saved from the strip while it is typed: a Space right behind must not find what the strip said before. */
@@ -7104,8 +7339,15 @@ class KeyboardService :
 
         // What the keyboard knows of the typing follows the text: so many characters around the caret are gone, or none.
         fun deleted(edit: TextEditPlanner.ReplacementOutcome?, before: Int, after: Int) {
-            applyTapSurvival(tapSurvivalTracker.onWordDeletedIfApplied(edit == TextEditPlanner.ReplacementOutcome.APPLIED))
-            if (edit == TextEditPlanner.ReplacementOutcome.APPLIED) typing.deletedAround(before, after) else typing.caretMoved()
+            val applied = edit == TextEditPlanner.ReplacementOutcome.APPLIED
+            applyTapSurvival(tapSurvivalTracker.onWordDeletedIfApplied(applied))
+            emitLiteralChoiceOutcomes(literalChoiceTracker.onWordDeleted(applied))
+            if (applied) {
+                literalQwertySession.onBackspace(activeWordNowEmpty = true)
+                typing.deletedAround(before, after)
+            } else {
+                typing.caretMoved()
+            }
         }
 
         val live = InputBufferBorder(ic, currentPackageName).snapshot()
@@ -7249,6 +7491,7 @@ class KeyboardService :
         typing.shown = null
         activeSuggestionBinding = null
         activeCrossSpaceMerge = null
+        updateContinuationAdvice(null)
         if (clearNextWords) {
             nextWordPredictions = emptyList()
         }
@@ -7519,6 +7762,7 @@ class KeyboardService :
         clearAutoInsertedSpace()
         captureWaypointIfNeeded(ic, EditActivity.IDLE, force = true, reason = "clip_paste")
         typing.putIn(clip.content)
+        finishLiteralQwerty(literalQwertySession.exit("cancel"))
         invalidateLocalTypingState()
         composingWord.finish(ic)
         if (commitTextWithUndoClear(ic, clip.content)) recordInsertedText()
@@ -8598,6 +8842,8 @@ class KeyboardService :
             activeClipPanel = drawerMode == DrawerMode.CLIPBOARD,
             activeLayoutChanger = drawerMode == DrawerMode.KEYS && layoutChangerOpen,
             activeLayoutCode = effectiveQwertyDesign().chipCode,
+            showSpellButton = !currentFieldIsPassword && activeTrainerSpec == null && (chosenLayoutHasMergedKeys || literalQwertySession.isBoardActive),
+            spellModeActive = literalQwertySession.isBoardActive,
             transientNotice = noticeLine.shown,
             voiceSession = shownVoiceSession(),
             hasLastDictation = voiceSession.isActive && voiceDraftStore.past.isNotEmpty(),

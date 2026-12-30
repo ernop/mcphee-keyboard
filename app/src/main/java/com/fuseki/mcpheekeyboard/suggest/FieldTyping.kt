@@ -6,6 +6,16 @@ import com.fuseki.mcpheekeyboard.mcphee.WordEnd
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 
+/** How a typed letter entered the field, driving both Rust `chosen` provenance and `key_events.event_type`. */
+internal enum class LetterInputOrigin(val eventType: String) {
+    TAP("tap"),
+    POPUP("long_press"),
+    FLICK("literal_flick"),
+    SPELL("literal_qwerty");
+
+    val isExplicitLetter: Boolean get() = this != TAP
+}
+
 /** What the settings and the field say about every word typed now, each as the service finds it. */
 internal data class WordRules(
     /** Auto-correct is switched on. */
@@ -18,6 +28,8 @@ internal data class WordRules(
     val isDrill: Boolean,
     /** The setting "Letters while typing" for the board in use: the letters on the screen follow the word. */
     val lettersFollow: Boolean,
+    /** Token-level literal intent (e.g., temporary Spell QWERTY or Caps Lock word-end lock). */
+    val literalWord: Boolean = false,
     val profile: String,
     val forms: PersonalFormIndex,
 ) {
@@ -100,13 +112,24 @@ internal class FieldTyping(
         shown = null
     }
 
-    /** A key has put [text] into the field: by a tap at [place], a letter with its number [tap] in the recording, or with a choice from its popup. */
-    fun typed(text: String, place: SwipePoint?, tap: Int? = null, fromPopup: Boolean = false) {
+    /** Freezes the visible active [word] around [caret] as chosen literal letters before switching boards. */
+    fun freezeActiveToken(word: String, caret: Int = word.length) {
+        presses.freezeActiveToken(word, caret)
+        shown = null
+    }
+
+    /** A key has put [text] into the field: by a tap at [place], a letter with its number [tap] in the recording, or an explicit letter [origin]. */
+    fun typed(text: String, place: SwipePoint?, tap: Int? = null, origin: LetterInputOrigin = LetterInputOrigin.TAP) {
         val ch = text.singleOrNull()
         if (ch != null && TapWordSuggester.isWordChar(ch)) {
             typedSinceRead = typedSinceRead?.plus(ch)
             letters.typed(ch, tap)
-            return presses.recordChar(ch, place, chosen = fromPopup && ch.isLetter(), isOnlyLetter = board?.isMergedChar(ch) == false)
+            return presses.recordChar(
+                ch,
+                place,
+                chosen = origin.isExplicitLetter && ch.isLetter(),
+                isOnlyLetter = origin.isExplicitLetter || board?.isMergedChar(ch) == false,
+            )
         }
         letters.typedEnd(text.length)
         if (text == " ") presses.recordSpace() else presses.clear()
@@ -131,7 +154,7 @@ internal class FieldTyping(
 
     /** Whether letters are read as they are typed. A drill measures the keys touched, and a terminal acts on every letter at once. */
     private fun readsLetters(rules: WordRules): Boolean {
-        if (!rules.lettersFollow || rules.isDrill || !rules.policy.allowComposing || behind.letters.isNotEmpty()) return false
+        if (!rules.lettersFollow || rules.literalWord || rules.isDrill || !rules.policy.allowComposing || behind.letters.isNotEmpty()) return false
         // An address or a name typed on keys of its own is right as touched. Letters that only name keys are no address either.
         return board?.hasMergedKeys == true || !(rules.policy.isUriOrEmailField || rules.policy.appRequestedNoSuggestions)
     }
@@ -294,6 +317,7 @@ internal class FieldTyping(
         automaticCapitals = rules.autoCapitalizes && rules.policy.allowAutoCap && rules.policy.capitalizesWords,
         // Drills measure the layout, so personal shorthands do not rewrite their words.
         expandsShorthands = !rules.isDrill,
+        literal = rules.literalWord,
         profile = rules.profile,
         forms = rules.forms,
     )

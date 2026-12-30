@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -26,6 +27,7 @@ import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.board.BoardLabels
 import com.fuseki.mcpheekeyboard.board.BoardOnScreen
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
+import com.fuseki.mcpheekeyboard.suggest.ContinuationAdvice
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryIds
 import kotlin.math.abs
@@ -115,6 +117,18 @@ class KeyboardView @JvmOverloads constructor(
             canonicalTap: SwipePoint? = null,
             tapMetrics: KeyTapMetrics? = null,
         )
+        fun onKeyFlickCommit(
+            charText: String,
+            slot: Int,
+            canonicalTap: SwipePoint? = null,
+            tapMetrics: KeyTapMetrics? = null,
+        ) {}
+        fun onContinuationTransfer(
+            originalKeyCode: Int,
+            finalKeyCode: Int,
+            exactLongerCount: Int,
+            modeId: String,
+        ) {}
         fun onSwipeGesture(
             points: List<SwipePoint>,
             pointTimesMs: List<Long> = emptyList(),
@@ -154,6 +168,18 @@ class KeyboardView @JvmOverloads constructor(
     private var heightScale: Float = 1.0f
     private var hapticsEnabled: Boolean = true
     private var slideTypingEnabled: Boolean = true
+    private var cornerFlickEnabled: Boolean = true
+    private var continuationCueMode: PrefsStore.ContinuationCueMode = PrefsStore.ContinuationCueMode.FADE
+    private var continuationAdvice: ContinuationAdvice? = null
+    private var liveContinuationSnapshot: ContinuationGeometry.Snapshot? = null
+    private var frozenPressContinuation: ContinuationGeometry.Snapshot? = null
+    private val touchSlopPx: Float by lazy { ViewConfiguration.get(context).scaledTouchSlop.toFloat() }
+    private val continuationPaintRect = RectF()
+    private val flickTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
     private var enterLabel: String = "\u21b5"
     private var touchAdaptMode: PrefsStore.TouchAdaptMode = PrefsStore.TouchAdaptMode.OFF
     private var touchCalibration: TouchCalibration.Profile = TouchCalibration.EMPTY
@@ -325,12 +351,18 @@ class KeyboardView @JvmOverloads constructor(
 
     fun setLayout(layout: KeyboardLayout) {
         currentLayout = layout
+        if (layout != KeyboardLayout.QWERTY) {
+            continuationAdvice = null
+            liveContinuationSnapshot = null
+        }
         refreshRows()
     }
 
     fun setQwertyDesign(design: PrefsStore.QwertyDesign) {
         if (qwertyDesign == design) return
         qwertyDesign = design
+        continuationAdvice = null
+        liveContinuationSnapshot = null
         if (currentLayout == KeyboardLayout.QWERTY) {
             refreshRows()
         }
@@ -412,6 +444,56 @@ class KeyboardView @JvmOverloads constructor(
         val st = gestureState
         if (!enabled && (st is PointerGestureState.SwipeActive || (st is PointerGestureState.KeyPressed && st.swipeEligible))) {
             clearTouchState()
+        }
+    }
+
+    fun setCornerFlickEnabled(enabled: Boolean) {
+        if (cornerFlickEnabled == enabled) return
+        cornerFlickEnabled = enabled
+        staticBitmapDirty = true
+        invalidate()
+    }
+
+    fun setContinuationCueMode(mode: PrefsStore.ContinuationCueMode) {
+        if (continuationCueMode == mode) return
+        continuationCueMode = mode
+        rebuildContinuationSnapshot()
+    }
+
+    /** Updates live prefix-continuation advice; never mutates an in-flight pointer's frozen snapshot. */
+    fun setContinuationAdvice(advice: ContinuationAdvice?) {
+        if (continuationAdvice == advice) return
+        continuationAdvice = advice
+        rebuildContinuationSnapshot()
+    }
+
+    private fun rebuildContinuationSnapshot() {
+        val adv = continuationAdvice
+        val next = if (
+            currentLayout == KeyboardLayout.QWERTY &&
+            adv != null &&
+            adv.hasCue &&
+            continuationCueMode != PrefsStore.ContinuationCueMode.OFF &&
+            keyHitBoxes.isNotEmpty()
+        ) {
+            ContinuationGeometry.build(
+                keyDefs = keyDefs,
+                baseBoxes = keyHitBoxes,
+                geometry = KeyboardLayout.computeKeyGeometry(qwertyDesign),
+                advice = adv,
+                mode = continuationCueMode,
+                density = density,
+                gapX = keyMarginH,
+                gapY = keyMarginV,
+                allowExpansion = freeBoardOnScreen == null && letterBoard == null,
+            )
+        } else {
+            null
+        }
+        if (next != liveContinuationSnapshot) {
+            liveContinuationSnapshot = next
+            staticBitmapDirty = true
+            invalidate()
         }
     }
 
@@ -599,6 +681,7 @@ class KeyboardView @JvmOverloads constructor(
             }
             keyHitBoxes = freeHitBoxes
             computeFreeBoardLabels()
+            rebuildContinuationSnapshot()
             staticBitmapDirty = true
             return
         }
@@ -657,6 +740,7 @@ class KeyboardView @JvmOverloads constructor(
         cellPaths = drawnCells.mapValues { (_, cell) -> outlineOf(cell) }
         for ((place, cell) in drawnCells) keyRects[place.first][place.second].set(cell.left, cell.top, cell.right, cell.bottom)
         recomputeUniformBoardLetterSize()
+        rebuildContinuationSnapshot()
         staticBitmapDirty = true
     }
 
@@ -942,6 +1026,10 @@ class KeyboardView @JvmOverloads constructor(
         val gridKey = rowIndex to colIndex
         val cell = drawnCells[gridKey]
         val cellPath = cellPaths[gridKey]
+        val contSnap = if (isPressed) (frozenPressContinuation ?: liveContinuationSnapshot) else liveContinuationSnapshot
+        val contState = contSnap?.keyStates?.get(gridKey)
+        val contVisual = if (cell == null) contSnap?.visualBoxes?.get(gridKey) else null
+        val isDeadFaded = !isPressed && contState == ContinuationGeometry.KeyVisualState.DEAD_UNPROTECTED
 
         keyPaint.color = when {
             isPressed -> keyPressedBgColor
@@ -950,11 +1038,17 @@ class KeyboardView @JvmOverloads constructor(
             isShiftOneShot -> shiftOneShotBgColor
             keyDef.code == KeyCode.SELECT_TOGGLE && selectMode -> shiftActiveBgColor
             keyDef.isSpecial -> specialBgColor
+            isDeadFaded -> blendColor(keyBgColor, keyboardBgColor, ContinuationGeometry.DEAD_FADE_BLEND)
             else -> keyBgColor
         }
 
         // Consistent 8dp corner radius across every row (avoids pinched circular end-pills on Row 3).
         val radius = keyCornerRadius
+        val paintRect = if (contVisual != null) {
+            continuationPaintRect.apply { set(contVisual.left, contVisual.top, contVisual.right, contVisual.bottom) }
+        } else {
+            rect
+        }
 
         if (cell != null && cellPath != null) {
             if (!isPressed) {
@@ -977,12 +1071,12 @@ class KeyboardView @JvmOverloads constructor(
             }
         } else {
             if (!isPressed) {
-                keyShadowRect.set(rect.left, rect.top + 1.2f * density, rect.right, rect.bottom + 1.2f * density)
+                keyShadowRect.set(paintRect.left, paintRect.top + 1.2f * density, paintRect.right, paintRect.bottom + 1.2f * density)
                 canvas.drawRoundRect(keyShadowRect, radius, radius, keyShadowPaint)
             }
-            canvas.drawRoundRect(rect, radius, radius, keyPaint)
+            canvas.drawRoundRect(paintRect, radius, radius, keyPaint)
             if (isShiftOneShot) {
-                canvas.drawRoundRect(rect, radius, radius, adaptedBorderPaint)
+                canvas.drawRoundRect(paintRect, radius, radius, adaptedBorderPaint)
             }
         }
 
@@ -996,8 +1090,15 @@ class KeyboardView @JvmOverloads constructor(
         val labels = if (cell != null && freePlace == null) drawnLabels else null
         val (labelCenterX, labelCenterY) = freePlace?.middle
             ?: labels?.places?.getValue(gridKey)
-            ?: KeyCell.Point(rect.centerX(), rect.centerY())
+            ?: KeyCell.Point(baseRect.centerX(), baseRect.centerY())
         val labelScale = freePlace?.scale ?: labels?.scale ?: 1f
+        val flickPreviewSlot = if (isPressed) {
+            (gestureState as? PointerGestureState.KeyPressed)
+                ?.takeIf { it.row == rowIndex && it.col == colIndex }
+                ?.flick?.previewSlot
+        } else {
+            null
+        }
 
         val isDeleteUpLeveled = keyDef.code == KeyCode.DELETE && shiftManuallyActive && shiftUpLevelsDelete
         when {
@@ -1050,11 +1151,14 @@ class KeyboardView @JvmOverloads constructor(
                                 spread = spreadKeyLetters,
                             )
                             val baseY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
-                            drawMergedKeyLine(canvas, topLine, labelCenterX, baseY - lineOffset, fitWidth, fgColor, isAccentKey)
-                            drawMergedKeyLine(canvas, botLine, labelCenterX, baseY + lineOffset, fitWidth, fgColor, isAccentKey)
+                            drawMergedKeyLine(canvas, topLine, labelCenterX, baseY - lineOffset, fitWidth, fgColor, isAccentKey, highlightSlot = flickPreviewSlot, slotOffset = 0)
+                            drawMergedKeyLine(canvas, botLine, labelCenterX, baseY + lineOffset, fitWidth, fgColor, isAccentKey, highlightSlot = flickPreviewSlot, slotOffset = topLine.length)
                         } else {
+                            if (cornerFlickEnabled && currentLayout == KeyboardLayout.QWERTY && topLine.length == 3) {
+                                drawUpFlickIndicator(canvas, labelCenterX, baseRect.top + 5.5f * density, highlighted = flickPreviewSlot == 1)
+                            }
                             val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
-                            drawMergedKeyLine(canvas, topLine, labelCenterX, textY, fitWidth, fgColor, isAccentKey)
+                            drawMergedKeyLine(canvas, topLine, labelCenterX, textY, fitWidth, fgColor, isAccentKey, highlightSlot = flickPreviewSlot, slotOffset = 0)
                         }
                     } else {
                         if (showCenterDot && !diagAimDrawn && !isPressed) {
@@ -1212,6 +1316,30 @@ class KeyboardView @JvmOverloads constructor(
         }
     }
 
+    private fun blendColor(from: Int, to: Int, fraction: Float): Int {
+        val f = fraction.coerceIn(0f, 1f)
+        val inv = 1f - f
+        val a = (Color.alpha(from) * inv + Color.alpha(to) * f).roundToInt().coerceIn(0, 255)
+        val r = (Color.red(from) * inv + Color.red(to) * f).roundToInt().coerceIn(0, 255)
+        val g = (Color.green(from) * inv + Color.green(to) * f).roundToInt().coerceIn(0, 255)
+        val b = (Color.blue(from) * inv + Color.blue(to) * f).roundToInt().coerceIn(0, 255)
+        return Color.argb(a, r, g, b)
+    }
+
+    /** Subtle upward chevron above the middle glyph of 3-letter merged keys indicating up-flick for center letter. */
+    private fun drawUpFlickIndicator(canvas: Canvas, cx: Float, tipY: Float, highlighted: Boolean) {
+        val halfW = 2.8f * density
+        val h = 2.1f * density
+        flickTickPaint.strokeWidth = (if (highlighted) 1.6f else 1.1f) * density
+        flickTickPaint.color = if (highlighted) actionBgColor else keyHintColor
+        flickTickPaint.alpha = if (highlighted) 255 else 155
+        iconPath.reset()
+        iconPath.moveTo(cx - halfW, tipY + h)
+        iconPath.lineTo(cx, tipY)
+        iconPath.lineTo(cx + halfW, tipY + h)
+        canvas.drawPath(iconPath, flickTickPaint)
+    }
+
     private fun drawMergedKeyLine(
         canvas: Canvas,
         line: String,
@@ -1220,27 +1348,32 @@ class KeyboardView @JvmOverloads constructor(
         fitWidth: Float,
         defaultColor: Int,
         isAccentKey: Boolean,
+        highlightSlot: Int? = null,
+        slotOffset: Int = 0,
     ) {
+        val hasHighlight = highlightSlot != null && highlightSlot in slotOffset until (slotOffset + line.length)
         if (spreadKeyLetters && line.length >= 2) {
             textPaint.letterSpacing = 0f
             val xs = KeyboardHitTester.resolveSpreadCharCentersX(centerX, fitWidth, line.length, textPaint.textSize)
             for (i in line.indices) {
                 val ch = line[i]
-                textPaint.color = resolveLetterInkColor(ch, defaultColor, isAccentKey)
-                textPaint.isFakeBoldText = vowelAccentEnabled &&
-                    KeyboardHitTester.classifyLetterVisualRole(ch) == KeyboardHitTester.LetterVisualRole.VOWEL
+                val hl = highlightSlot != null && slotOffset + i == highlightSlot
+                textPaint.color = if (hl) actionBgColor else resolveLetterInkColor(ch, defaultColor, isAccentKey)
+                textPaint.isFakeBoldText = hl || (vowelAccentEnabled &&
+                    KeyboardHitTester.classifyLetterVisualRole(ch) == KeyboardHitTester.LetterVisualRole.VOWEL)
                 canvas.drawText(ch.toString(), xs[i], baselineY, textPaint)
             }
             textPaint.isFakeBoldText = false
-        } else if ((vowelAccentEnabled || muteRareLetters) && line.length >= 2) {
+        } else if ((vowelAccentEnabled || muteRareLetters || hasHighlight) && line.length >= 2) {
             textPaint.letterSpacing = MERGED_LETTER_SPACING
             val advances = FloatArray(line.length) { i -> textPaint.measureText(line, i, i + 1) }
             var cursorX = centerX - advances.sum() * 0.5f
             for (i in line.indices) {
                 val ch = line[i]
-                textPaint.color = resolveLetterInkColor(ch, defaultColor, isAccentKey)
-                textPaint.isFakeBoldText = vowelAccentEnabled &&
-                    KeyboardHitTester.classifyLetterVisualRole(ch) == KeyboardHitTester.LetterVisualRole.VOWEL
+                val hl = highlightSlot != null && slotOffset + i == highlightSlot
+                textPaint.color = if (hl) actionBgColor else resolveLetterInkColor(ch, defaultColor, isAccentKey)
+                textPaint.isFakeBoldText = hl || (vowelAccentEnabled &&
+                    KeyboardHitTester.classifyLetterVisualRole(ch) == KeyboardHitTester.LetterVisualRole.VOWEL)
                 canvas.drawText(ch.toString(), cursorX + advances[i] * 0.5f, baselineY, textPaint)
                 cursorX += advances[i]
             }
@@ -1668,13 +1801,20 @@ class KeyboardView @JvmOverloads constructor(
                         if (st.swipeEligible) {
                             val stepPx = TRAIL_SAMPLE_STEP_DP * density
                             val mapper = coordMapper
+                            val flick = st.flick
+                            var flickPreviewChanged = false
                             fun recordVisitedKey(px: Float, py: Float): Pair<Int, Int> {
-                                val pos = findKeyAt(px, py)
+                                val basePos = findBaseKeyAt(px, py)
+                                if (flick != null) {
+                                    if (flick.onSample(px, py, basePos.first == st.startRow && basePos.second == st.startCol)) {
+                                        flickPreviewChanged = true
+                                    }
+                                }
                                 if (mapper != null && py >= mapper.letterBandTop && py <= mapper.letterBandBottom) {
-                                    val (r, c) = pos
+                                    val (r, c) = basePos
                                     if (r >= 0 && c >= 0) st.swipeLetterVisits.visit(keyDefs[r][c])
                                 }
-                                return pos
+                                return basePos
                             }
                             for (h in 0 until event.historySize) {
                                 val hx = event.getHistoricalX(idx, h)
@@ -1699,13 +1839,40 @@ class KeyboardView @JvmOverloads constructor(
                                         durationMs = durationMs,
                                     )
                                 ) {
+                                    flick?.disqualify()
                                     gestureState = PointerGestureState.SwipeActive(st.downX, st.downY, st.downTimeMs, st.contact)
                                     cancelHoldRunnables()
                                     dismissKeyPreview()
                                     invalidate()
+                                    return true
                                 }
                             }
+                            if (flickPreviewChanged) {
+                                updateFlickPreviewOverlay(st)
+                                invalidate()
+                            }
                             return true
+                        }
+
+                        val flick = st.flick
+                        if (flick != null && st.row >= 0 && !st.keyChanged) {
+                            var flickPreviewChanged = false
+                            for (h in 0 until event.historySize) {
+                                val hx = event.getHistoricalX(idx, h)
+                                val hy = event.getHistoricalY(idx, h)
+                                val hPos = findBaseKeyAt(hx, hy)
+                                if (flick.onSample(hx, hy, hPos.first == st.startRow && hPos.second == st.startCol)) {
+                                    flickPreviewChanged = true
+                                }
+                            }
+                            val curBase = findBaseKeyAt(x, y)
+                            if (flick.onSample(x, y, curBase.first == st.startRow && curBase.second == st.startCol)) {
+                                flickPreviewChanged = true
+                            }
+                            if (flickPreviewChanged) {
+                                updateFlickPreviewOverlay(st)
+                                invalidate()
+                            }
                         }
 
                         if (st.row >= 0 && KeyboardHitTester.holdsOnlyOnItsKey(st.startKeyCode)) {
@@ -1783,7 +1950,13 @@ class KeyboardView @JvmOverloads constructor(
     private fun startPointerPress(x: Float, y: Float, eventTimeMs: Long, contact: TouchContactInfo) {
         lastX = x
         lastY = y
-        val (row, col) = findKeyAt(x, y)
+        // Freeze continuation geometry for the lifetime of this pointer so late advice never shifts ownership under a finger.
+        val frozenCont = liveContinuationSnapshot
+        frozenPressContinuation = frozenCont
+        val basePos = findBaseKeyAt(x, y)
+        val hit = frozenCont?.resolveHit(x, y, basePos)
+            ?: ContinuationGeometry.HitResolution(basePos, transferred = false, originalOwner = basePos)
+        val (row, col) = hit.owner
         val keyDef = if (row >= 0 && col >= 0) keyDefs[row][col] else null
         if (keyDef == null || keyDef.isSpacer) {
             gestureState = PointerGestureState.Idle
@@ -1827,6 +2000,36 @@ class KeyboardView @JvmOverloads constructor(
                     swipePointsY.add(y)
                     swipePointTimesMs.add(0L)
                 }
+                val paintedBox = baseKeyRects.getOrNull(row)?.getOrNull(col)
+                val activeFreeFace = qwertyDesign.board?.face?.takeIf {
+                    freeBoardOnScreen != null && it != com.fuseki.mcpheekeyboard.board.FreeBoard.FACE_PLAIN
+                }
+                val flickTracker = if (
+                    cornerFlickEnabled &&
+                    !hit.transferred &&
+                    currentLayout == KeyboardLayout.QWERTY &&
+                    keyDef.isLetterKey &&
+                    activeFreeFace == null &&
+                    MergedFlickTracker.supportsSlotCount(keyDef.mergedChars.length) &&
+                    paintedBox != null &&
+                    x >= paintedBox.left && x <= paintedBox.right &&
+                    y >= paintedBox.top && y <= paintedBox.bottom
+                ) {
+                    MergedFlickTracker(
+                        slots = keyDef.orderedMergedChars(alphabeticalWithinKey).toList(),
+                        uppercase = shiftMode != ShiftMode.OFF,
+                        downX = x,
+                        downY = y,
+                        downTimeMs = eventTimeMs,
+                        boxLeft = paintedBox.left,
+                        boxTop = paintedBox.top,
+                        boxRight = paintedBox.right,
+                        boxBottom = paintedBox.bottom,
+                        touchSlopPx = touchSlopPx,
+                    )
+                } else {
+                    null
+                }
                 PointerGestureState.KeyPressed(
                     startRow = row,
                     startCol = col,
@@ -1836,6 +2039,9 @@ class KeyboardView @JvmOverloads constructor(
                     downTimeMs = eventTimeMs,
                     contact = contact,
                     swipeEligible = swipeOk,
+                    flick = flickTracker,
+                    transferredHit = hit.transferred,
+                    originalOwner = hit.originalOwner.takeIf { hit.transferred },
                 )
             }
         }
@@ -1897,12 +2103,14 @@ class KeyboardView @JvmOverloads constructor(
      * a press that went down on another key: that point would tell the decoder and touch calibration
      * that this key is pressed where its neighbour is.
      */
-    private fun canonicalTapOf(press: Press): SwipePoint? =
-        if (currentLayout == KeyboardLayout.QWERTY && !press.keyChanged) {
+    private fun canonicalTapOf(press: Press): SwipePoint? {
+        if (press is PointerGestureState.KeyPressed && press.transferredHit) return null
+        return if (currentLayout == KeyboardLayout.QWERTY && !press.keyChanged) {
             coordMapper?.toCanonical(press.downX, press.downY)
         } else {
             null
         }
+    }
 
     private fun commitPressedKey(press: Press, upX: Float?, upY: Float?, upTimeMs: Long, rolloverRelease: Boolean) {
         val keyDef = keyDefs.getOrNull(press.row)?.getOrNull(press.col) ?: return
@@ -1964,8 +2172,8 @@ class KeyboardView @JvmOverloads constructor(
 
     /** Ends the followed press where its finger is in [event]; see [outcomeAt] for what it then does. */
     private fun endPress(end: PressEnd, event: MotionEvent) {
-        val st = gestureState
-        if (st !is Press) {
+        val initial = gestureState
+        if (initial !is Press) {
             clearTouchState()
             return
         }
@@ -1975,32 +2183,109 @@ class KeyboardView @JvmOverloads constructor(
         val timeMs = event.eventTime
         val keyUnderFinger = if (x != null && y != null) findKeyAt(x, y) else null
         val rollover = end == PressEnd.OTHER_FINGER
-        if (st is PointerGestureState.BackspaceScrub && end == PressEnd.LIFT && x != null) {
-            st.track.moveBy(x - st.lastX)
+        val frozenCont = frozenPressContinuation
+        if (initial is PointerGestureState.BackspaceScrub && end == PressEnd.LIFT && x != null) {
+            initial.track.moveBy(x - initial.lastX)
         }
-        val outcome = st.outcomeAt(end, keyUnderFinger)
-        val trace = if (outcome == PressOutcome.DecodeSwipe) takeSwipeTrace(st, x, y, timeMs) else null
+        var activeState: PointerGestureState = initial
+        var activePress: Press = initial
+        // Process final historical samples and endpoint before outcome resolution (handles quick DOWN-UP and last-sample swipes).
+        if (initial is PointerGestureState.KeyPressed && end == PressEnd.LIFT && idx >= 0 && x != null && y != null && initial.row >= 0 && !initial.didRepeat) {
+            val stepPx = TRAIL_SAMPLE_STEP_DP * density
+            val mapper = coordMapper
+            val flick = initial.flick
+            var escalatedToSwipe = false
+            if (initial.swipeEligible) {
+                for (h in 0 until event.historySize) {
+                    val hx = event.getHistoricalX(idx, h)
+                    val hy = event.getHistoricalY(idx, h)
+                    val hDt = (event.getHistoricalEventTime(h) - initial.downTimeMs).coerceAtLeast(0L)
+                    initial.swipeTotalGridDist += recordSwipeSample(hx, hy, stepPx, hDt)
+                    val hPos = findBaseKeyAt(hx, hy)
+                    if (flick != null) flick.onSample(hx, hy, hPos.first == initial.startRow && hPos.second == initial.startCol)
+                    if (mapper != null && hy >= mapper.letterBandTop && hy <= mapper.letterBandBottom && hPos.first >= 0 && hPos.second >= 0) {
+                        initial.swipeLetterVisits.visit(keyDefs[hPos.first][hPos.second])
+                    }
+                }
+                initial.swipeTotalGridDist += recordSwipeSample(x, y, stepPx, (timeMs - initial.downTimeMs).coerceAtLeast(0L))
+                val endBase = findBaseKeyAt(x, y)
+                if (mapper != null && y >= mapper.letterBandTop && y <= mapper.letterBandBottom) {
+                    if (endBase.first >= 0 && endBase.second >= 0) initial.swipeLetterVisits.visit(keyDefs[endBase.first][endBase.second])
+                    val leftStartKey = endBase.first != initial.row || endBase.second != initial.col
+                    val netGridDist = hypot((x - initial.downX) / mapper.unitW, (y - initial.downY) / mapper.unitH)
+                    val durationMs = (timeMs - initial.downTimeMs).coerceAtLeast(0L)
+                    if (
+                        KeyboardHitTester.shouldStartSwipe(
+                            leftStartKey = leftStartKey,
+                            netGridDist = netGridDist,
+                            totalGridDist = initial.swipeTotalGridDist,
+                            inActiveTapWord = inActiveTapWord,
+                            distinctKeysVisited = initial.swipeLetterVisits.count,
+                            durationMs = durationMs,
+                        )
+                    ) {
+                        flick?.disqualify()
+                        val sw = PointerGestureState.SwipeActive(initial.downX, initial.downY, initial.downTimeMs, initial.contact)
+                        activeState = sw
+                        activePress = sw
+                        gestureState = sw
+                        escalatedToSwipe = true
+                    }
+                }
+                if (!escalatedToSwipe && flick != null && !initial.keyChanged) {
+                    initial.resolvedFlick = flick.classifyLift(x, y, timeMs, endBase.first == initial.startRow && endBase.second == initial.startCol)
+                }
+            } else if (flick != null && !initial.keyChanged) {
+                for (h in 0 until event.historySize) {
+                    val hx = event.getHistoricalX(idx, h)
+                    val hy = event.getHistoricalY(idx, h)
+                    val hPos = findBaseKeyAt(hx, hy)
+                    flick.onSample(hx, hy, hPos.first == initial.startRow && hPos.second == initial.startCol)
+                }
+                val endBase = findBaseKeyAt(x, y)
+                initial.resolvedFlick = flick.classifyLift(x, y, timeMs, endBase.first == initial.startRow && endBase.second == initial.startCol)
+            }
+        }
+        val outcome = activeState.outcomeAt(end, keyUnderFinger)
+        val trace = if (outcome == PressOutcome.DecodeSwipe) takeSwipeTrace(activePress, x, y, timeMs) else null
         clearTouchState(cancelActiveScrub = false)
         when (outcome) {
             PressOutcome.None -> Unit
             PressOutcome.TypeKey -> {
-                commitPressedKey(st, x, y, timeMs, rolloverRelease = rollover)
-                if (rollover && keyDefs.getOrNull(st.row)?.getOrNull(st.col)?.code == KeyCode.SHIFT) holdShift(st.contact.pointerId)
+                if (activePress is PointerGestureState.KeyPressed && activePress.transferredHit && frozenCont != null) {
+                    val orig = activePress.originalOwner
+                    val origCode = orig?.let { keyDefs.getOrNull(it.first)?.getOrNull(it.second)?.code } ?: 0
+                    val finalCode = keyDefs.getOrNull(activePress.row)?.getOrNull(activePress.col)?.code ?: 0
+                    listener?.onContinuationTransfer(
+                        originalKeyCode = origCode,
+                        finalKeyCode = finalCode,
+                        exactLongerCount = frozenCont.advice.exactLongerCount,
+                        modeId = frozenCont.mode.id,
+                    )
+                }
+                commitPressedKey(activePress, x, y, timeMs, rolloverRelease = rollover)
+                if (rollover && keyDefs.getOrNull(activePress.row)?.getOrNull(activePress.col)?.code == KeyCode.SHIFT) holdShift(activePress.contact.pointerId)
             }
+            is PressOutcome.TypeFlickCharacter -> listener?.onKeyFlickCommit(
+                charText = outcome.text,
+                slot = outcome.slot,
+                canonicalTap = canonicalTapOf(activePress),
+                tapMetrics = metricsOf(activePress, x, y, timeMs, rolloverRelease = false),
+            )
             is PressOutcome.TypePopupCharacter -> listener?.onKeyLongPressCommit(
                 outcome.text,
-                canonicalTapOf(st),
-                metricsOf(st, x, y, timeMs, rolloverRelease = rollover),
+                canonicalTapOf(activePress),
+                metricsOf(activePress, x, y, timeMs, rolloverRelease = rollover),
             )
             PressOutcome.DecodeSwipe -> if (trace != null) {
-                listener?.onSwipeGesture(trace.first, trace.second, metricsOf(st, x, y, timeMs, rolloverRelease = rollover))
+                listener?.onSwipeGesture(trace.first, trace.second, metricsOf(activePress, x, y, timeMs, rolloverRelease = rollover))
             }
             is PressOutcome.CommitBackspaceScrub -> listener?.onBackspaceScrubCommit(
                 outcome.step,
-                metricsOf(st, x, y, timeMs, rolloverRelease = rollover),
+                metricsOf(activePress, x, y, timeMs, rolloverRelease = rollover),
             )
             PressOutcome.CancelBackspaceScrub -> listener?.onBackspaceScrubCancel()
-            is PressOutcome.Cancel -> reportPressCancel(st, outcome.reason, x, y, timeMs, keyUnderFinger)
+            is PressOutcome.Cancel -> reportPressCancel(activePress, outcome.reason, x, y, timeMs, keyUnderFinger)
         }
     }
 
@@ -2050,6 +2335,7 @@ class KeyboardView @JvmOverloads constructor(
         dismissKeyPreview()
         dismissLongPressPopup()
         gestureState = PointerGestureState.Idle
+        frozenPressContinuation = null
         activePointerId = MotionEvent.INVALID_POINTER_ID
         lastX = 0f
         lastY = 0f
@@ -2248,8 +2534,10 @@ class KeyboardView @JvmOverloads constructor(
         } else if (keyDef.effectiveLongPressChars(alphabeticalWithinKey).isNotEmpty() && !keyDef.isSpecial) {
             val runner = Runnable {
                 val kp = gestureState as? PointerGestureState.KeyPressed ?: return@Runnable
+                kp.flick?.disqualify()
                 dismissKeyPreview()
                 gestureState = PointerGestureState.LongPressPopupActive(kp, showLongPressPopup(keyDef, rect))
+                invalidate()
             }
             longPressRunnable = runner
             postDelayed(runner, HOLD_DELAY_MS)
@@ -2284,6 +2572,21 @@ class KeyboardView @JvmOverloads constructor(
         overlay.translationY = y
         if (overlay.visibility != View.VISIBLE) {
             overlay.visibility = View.VISIBLE
+        }
+    }
+
+    private fun updateFlickPreviewOverlay(st: PointerGestureState.KeyPressed) {
+        val overlay = previewOverlay ?: return
+        val flick = st.flick ?: return
+        val slot = flick.previewSlot
+        val label = if (slot != null && slot in flick.slots.indices) {
+            val ch = flick.slots[slot]
+            if (alwaysUppercaseKeys || shiftMode != ShiftMode.OFF) ch.uppercaseChar().toString() else ch.lowercaseChar().toString()
+        } else {
+            displayLabelFor(st.key)
+        }
+        if (overlay.text?.toString() != label) {
+            overlay.text = label
         }
     }
 
@@ -2387,10 +2690,16 @@ class KeyboardView @JvmOverloads constructor(
         longPressCells = emptyList()
     }
 
-    private fun findKeyAt(x: Float, y: Float): Pair<Int, Int> {
+    private fun findBaseKeyAt(x: Float, y: Float): Pair<Int, Int> {
         freeBoardOnScreen?.let { return it.pressed.keyAt(x.toDouble(), y.toDouble()) }
         val painted = KeyboardHitTester.findNearestKey(keyHitBoxes, x, y, height.toFloat(), keyMarginV)
         return letterBoard?.keyAt(painted, x, y) ?: painted
+    }
+
+    private fun findKeyAt(x: Float, y: Float): Pair<Int, Int> {
+        val base = findBaseKeyAt(x, y)
+        val snap = frozenPressContinuation ?: liveContinuationSnapshot
+        return snap?.resolveHit(x, y, base)?.owner ?: base
     }
 
     companion object {

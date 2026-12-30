@@ -285,6 +285,16 @@ class PrefsStore(context: Context) {
         get() = TouchAdaptMode.fromId(prefs.getString(KEY_TOUCH_ADAPT_MODE, TouchAdaptMode.OFF.id))
         set(value) = prefs.edit().putString(KEY_TOUCH_ADAPT_MODE, value.id).apply()
 
+    /** Anchor-preserving continuation cues when 4+ letters narrow to 1..5 exact longer words. */
+    var continuationCueMode: ContinuationCueMode
+        get() = ContinuationCueMode.fromId(prefs.getString(KEY_CONTINUATION_CUE_MODE, ContinuationCueMode.FADE.id))
+        set(value) = prefs.edit().putString(KEY_CONTINUATION_CUE_MODE, value.id).apply()
+
+    /** Directional corner/quadrant flick on 2/3/4-letter merged keys for 1-gesture literal letters. */
+    var cornerFlickEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CORNER_FLICK, true)
+        set(value) = prefs.edit().putBoolean(KEY_CORNER_FLICK, value).apply()
+
     var defaultProfile: String
         get() = normalizeProfile(prefs.getString(KEY_DEFAULT_PROFILE, PROFILE_STANDARD))
         set(value) = prefs.edit().putString(KEY_DEFAULT_PROFILE, normalizeProfile(value)).apply()
@@ -722,6 +732,17 @@ class PrefsStore(context: Context) {
         }
     }
 
+    enum class ContinuationCueMode(val id: String, val label: String) {
+        OFF("off", "Off"),
+        FADE("fade", "Fade"),
+        FADE_AND_EXPAND("fade_and_expand", "Fade and expand");
+
+        companion object {
+            fun fromId(id: String?): ContinuationCueMode =
+                entries.firstOrNull { it.id == id } ?: FADE
+        }
+    }
+
     companion object {
         const val PROFILE_CASUAL = "casual"
         const val PROFILE_STANDARD = "standard"
@@ -760,6 +781,8 @@ class PrefsStore(context: Context) {
         private const val KEY_PREVIOUS_QWERTY_DESIGN = "previous_qwerty_design"
         private const val KEY_LAYOUT_CHANGER_OPEN = "layout_changer_open"
         private const val KEY_TOUCH_ADAPT_MODE = "touch_adapt_mode"
+        private const val KEY_CONTINUATION_CUE_MODE = "continuation_cue_mode"
+        private const val KEY_CORNER_FLICK = "corner_flick_enabled"
         private const val KEY_DEFAULT_PROFILE = "default_profile"
         private const val KEY_PKG_PROFILE_PREFIX = "pkg_profile_"
 

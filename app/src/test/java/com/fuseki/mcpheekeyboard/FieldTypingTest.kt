@@ -7,6 +7,7 @@ import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.mcphee.WordEnd
 import com.fuseki.mcpheekeyboard.suggest.FieldTyping
+import com.fuseki.mcpheekeyboard.suggest.LetterInputOrigin
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.suggest.TypingShadow
 import com.fuseki.mcpheekeyboard.suggest.WordChip
@@ -99,7 +100,7 @@ class FieldTypingTest {
         fun typeRead(letters: String) = apply { letters.forEach { tapRead(it) } }
 
         fun pick(ch: Char) = apply {
-            typing.typed("$ch", placeOf(ch), fromPopup = true)
+            typing.typed("$ch", placeOf(ch), origin = LetterInputOrigin.POPUP)
             text += ch
         }
 

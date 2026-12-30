@@ -70,9 +70,14 @@ class KeyboardSettingsActivity : AppCompatActivity() {
     private val adaptPills = LinkedHashMap<PrefsStore.TouchAdaptMode, StyledPill>()
     private lateinit var adaptDescText: TextView
 
+    // Continuation Cues
+    private val continuationPills = LinkedHashMap<PrefsStore.ContinuationCueMode, StyledPill>()
+    private lateinit var continuationDescText: TextView
+
     // Typing & Feedback
     private lateinit var checkLettersFollow: CheckBox
     private lateinit var lettersFollowHint: TextView
+    private lateinit var checkCornerFlick: CheckBox
     private lateinit var checkSlideTyping: CheckBox
     private lateinit var checkAutoCorrect: CheckBox
     private lateinit var checkAutoCap: CheckBox
@@ -336,6 +341,37 @@ class KeyboardSettingsActivity : AppCompatActivity() {
         }
         adaptCard.addView(adaptDescText)
 
+        // Section 4b: Continuation Cues
+        val contCard = addSectionCard(root, "Continuation Cues")
+        val contRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        PrefsStore.ContinuationCueMode.entries.forEachIndexed { idx, mode ->
+            val pill = makePill(mode.label, minW = dp(64), heightPx = dp(38), textSp = 12.5f) {
+                if (prefsStore.continuationCueMode != mode) prefsStore.continuationCueMode = mode
+            }
+            continuationPills[mode] = pill
+            contRow.addView(
+                pill.view,
+                LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                    if (idx < PrefsStore.ContinuationCueMode.entries.lastIndex) marginEnd = dp(5)
+                },
+            )
+        }
+        contCard.addView(
+            contRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+            },
+        )
+        continuationDescText = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(colorTextSecondary)
+            setPadding(dp(2), dp(6), dp(2), 0)
+        }
+        contCard.addView(continuationDescText)
+
         // Section 5: Typing & Feedback
         val typingCard = addSectionCard(root, "Typing & Feedback")
         checkLettersFollow = makeCheckBox("Letters while typing follow the word")
@@ -344,12 +380,14 @@ class KeyboardSettingsActivity : AppCompatActivity() {
             setTextColor(colorTextSecondary)
             setPadding(dp(32), 0, dp(4), dp(4))
         }
+        checkCornerFlick = makeCheckBox("Corner flick on merged keys (left/up/right or corners)")
         checkSlideTyping = makeCheckBox("Slide typing (glide across letters)")
         checkAutoCorrect = makeCheckBox("Auto-correct unambiguous typos on Space")
         checkAutoCap = makeCheckBox("Auto-capitalize sentence starts")
         checkHaptics = makeCheckBox("Haptic feedback on keypress")
         typingCard.addView(checkLettersFollow)
         typingCard.addView(lettersFollowHint)
+        typingCard.addView(checkCornerFlick)
         typingCard.addView(checkSlideTyping)
         typingCard.addView(checkAutoCorrect)
         typingCard.addView(checkAutoCap)
@@ -397,6 +435,9 @@ class KeyboardSettingsActivity : AppCompatActivity() {
                 val merged = KeyboardLayout.computeKeyGeometry(prefsStore.qwertyDesign).hasMergedKeys
                 prefsStore.setLettersFollow(withMergedKeys = merged, follow = checked)
             }
+        }
+        checkCornerFlick.setOnCheckedChangeListener { _, checked ->
+            if (!isSyncing) prefsStore.cornerFlickEnabled = checked
         }
         checkSlideTyping.setOnCheckedChangeListener { _, checked ->
             if (!isSyncing) prefsStore.slideTypingEnabled = checked
@@ -489,6 +530,24 @@ class KeyboardSettingsActivity : AppCompatActivity() {
                 PrefsStore.TouchAdaptMode.DIAGNOSTIC -> "Diag Dots: visible learned borders plus a dot at each key's learned aim point."
             }
 
+            val contMode = prefsStore.continuationCueMode
+            continuationPills.forEach { (m, pill) ->
+                val selected = m == contMode
+                stylePill(
+                    pill = pill,
+                    bg = if (selected) colorAccent else colorSpecialBg,
+                    fg = if (selected) colorTextOnAccent else colorTextPrimary,
+                    bold = selected,
+                    stroke = if (selected) null else colorBorder,
+                )
+            }
+            continuationDescText.text = when (contMode) {
+                PrefsStore.ContinuationCueMode.OFF -> "Off: all letter keys keep neutral styling and fixed borders."
+                PrefsStore.ContinuationCueMode.FADE -> "Fade: after 4+ letters narrow to 1\u20135 exact longer words, unlikely keys fade softly while every key stays tappable at its anchor."
+                PrefsStore.ContinuationCueMode.FADE_AND_EXPAND -> "Fade and expand: fades unlikely keys and grants adjacent exact-next keys a narrow margin strip while keeping every key's core and anchor fixed."
+            }
+
+            checkCornerFlick.isChecked = prefsStore.cornerFlickEnabled
             checkLettersFollow.isChecked = prefsStore.lettersFollow(merged)
             checkLettersFollow.alpha = if (prefsStore.autoCorrectEnabled) 1f else 0.5f
             lettersFollowHint.text = if (merged) {

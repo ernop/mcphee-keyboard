@@ -219,6 +219,40 @@ class TapStreamBuffer(private val capacity: Int = 32) {
     }
 
     /**
+     * Freezes the visible active [word] around [caret] before switching to temporary literal QWERTY
+     * (`Spell`): preserves every visible character and its case as explicitly chosen with no
+     * old-board coordinates so switching geometries never re-decodes or substitutes earlier letters.
+     */
+    fun freezeActiveToken(word: String, caret: Int = word.length) {
+        if (word.isEmpty()) return
+        val c = caret.coerceIn(0, word.length)
+        while (entries.lastOrNull()?.isSpace == true) entries.removeLast()
+        if (typedOf(word.take(c)).size == c) {
+            repeat(lettersBeforeCaret().size) { entries.removeLast() }
+        } else {
+            entries.clear()
+        }
+        unread.clear()
+        deleted = null
+        val frozen = word.map { ch ->
+            Entry(
+                ch = ch,
+                point = null,
+                isSpace = false,
+                key = ch,
+                wasRead = false,
+                chosen = ch.isLetter(),
+                whole = false,
+                again = false,
+                isOnlyLetter = true,
+                typed = true,
+            )
+        }
+        frozen.take(c).forEach(::append)
+        afterCaret = frozen.drop(c)
+    }
+
+    /**
      * The letters are typed on another board from now on, whose keys lie elsewhere. How they got there stays known, and those
      * that stand there are the ones typed: the keys touched for them say nothing here, and could not tell a slip. Only the
      * first letters of keys with several may still stand for the others.

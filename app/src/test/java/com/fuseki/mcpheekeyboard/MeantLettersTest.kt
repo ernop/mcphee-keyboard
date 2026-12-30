@@ -4,6 +4,7 @@ import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.suggest.FieldTyping
+import com.fuseki.mcpheekeyboard.suggest.LetterInputOrigin
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.suggest.WordRules
 import org.junit.Assert.assertEquals
@@ -65,7 +66,7 @@ class MeantLettersTest {
         }
 
         fun pickFromPopup(letter: Char) = apply {
-            typing.typed("$letter", place = null, fromPopup = true)
+            typing.typed("$letter", place = null, origin = LetterInputOrigin.POPUP)
             put("$letter")
         }
 

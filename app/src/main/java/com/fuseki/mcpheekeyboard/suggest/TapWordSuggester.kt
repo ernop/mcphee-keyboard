@@ -101,6 +101,7 @@ class TapWordSuggester private constructor(
         val verdict: RuleVerdict? = null,
         val row: List<TapSuggestion>? = null,
         val readings: List<WordReadingDto>? = null,
+        val continuation: ContinuationAdvice? = null,
     )
 
     @Serializable
@@ -372,6 +373,7 @@ class TapWordSuggester private constructor(
             question = question,
             candidates = dto.candidates,
             verdict = dto.verdict,
+            continuation = dto.continuation,
         ) {
             eagerRow ?: run {
                 val rowArgs = buildJsonObject {
@@ -536,6 +538,7 @@ class TapWordSuggester private constructor(
             put("kept", JsonPrimitive(question.kept))
             put("automaticCapitals", JsonPrimitive(question.automaticCapitals))
             put("expandsShorthands", JsonPrimitive(question.expandsShorthands))
+            put("literal", JsonPrimitive(question.literal))
             put("profile", JsonPrimitive(question.profile))
         }
 
