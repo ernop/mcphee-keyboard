@@ -89,16 +89,20 @@ data class LlmConfig(
         val dedicated = voiceTranscribe?.apiKey?.trim().orEmpty()
         if (dedicated.isNotEmpty()) return dedicated to VoiceApiKeySource.VOICE
 
-        val geminiOrigin = originOf(PRESET_GEMINI_URL)
-        val aiByOrigin = geminiOrigin?.let { apiKeysByOrigin[it]?.trim().orEmpty() }.orEmpty()
+        val geminiOrigin = checkNotNull(originOf(PRESET_GEMINI_URL))
+        val aiByOrigin = apiKeysByOrigin[geminiOrigin]?.trim().orEmpty()
         if (aiByOrigin.isNotEmpty()) return aiByOrigin to VoiceApiKeySource.AI_GEMINI
         if (originOf(endpointUrl) == geminiOrigin) {
             val aiCurrent = effectiveApiKeyForCurrentOrigin()
             if (aiCurrent.isNotEmpty()) return aiCurrent to VoiceApiKeySource.AI_GEMINI
         }
 
-        val imageGemini = effectiveImageGen().effectiveApiKey(ImageProvider.GOOGLE_GEMINI).trim()
-        if (imageGemini.isNotEmpty()) return imageGemini to VoiceApiKeySource.IMAGE_GEMINI
+        val image = effectiveImageGen()
+        val provider = ImageProvider.GOOGLE_GEMINI
+        if (originOf(image.effectiveEndpoint(provider)) == geminiOrigin) {
+            val key = image.effectiveApiKey(provider).trim()
+            if (key.isNotEmpty()) return key to VoiceApiKeySource.IMAGE_GEMINI
+        }
 
         return "" to VoiceApiKeySource.NONE
     }

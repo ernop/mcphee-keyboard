@@ -59,7 +59,7 @@ class TypingShadowTest {
     @Test
     fun aLetterTypedAfterDigitsIsNoWord() {
         // On 39c99fb "1999s " auto-corrected `s` to `a`, because the shadow called `s` a word.
-        for (decade in listOf("1999", "1990")) {
+        for (decade in listOf("1999", "1990", "²", "Ⅷ")) {
             typed("Born in the ", "${decade}s") { _, shadow -> assertNull(shadow.activeWord()) }
         }
         typed("the ", "x_s") { field, shadow -> assertEquals(if (field.endsWith(" x")) "x" else null, shadow.activeWord()) }

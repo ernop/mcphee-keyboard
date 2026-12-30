@@ -43,8 +43,8 @@ internal enum class EditActivity {
  * - A waypoint entry ([exact] == null) holds a snapshot captured at an editing boundary
  *   (initial text, sentence end, newline, pause, cursor jump, delete run, selection edit, Cut/Paste).
  */
-internal data class UndoEntry(
-    val text: String,
+internal class UndoEntry(
+    text: String,
     val caretStart: Int,
     val caretEnd: Int,
     val baseOffset: Int = 0,
@@ -53,6 +53,31 @@ internal data class UndoEntry(
     val reason: String = "",
 ) {
     val isFullFieldClear: Boolean get() = exact?.isFullFieldClear == true
+
+    // Store a reverse edit against the next checkpoint instead of a copy of every growing draft.
+    private sealed interface Stored {
+        class Snapshot(val text: String) : Stored
+        class Delta(val start: Int, val end: Int, val slice: String) : Stored
+    }
+    private var stored: Stored = Stored.Snapshot(text)
+
+    fun text(newer: String): String = when (val value = stored) {
+        is Stored.Snapshot -> value.text
+        is Stored.Delta -> newer.replaceRange(value.start, value.end, value.slice)
+    }
+
+    fun compact(newer: String) {
+        val older = (stored as Stored.Snapshot).text
+        val change = TextEditPlanner.undoRecordRestoring(older, newer, caretStart, caretEnd, baseOffset)
+        stored = if (change == null) Stored.Delta(0, 0, "")
+            else Stored.Delta(change.afterStart, change.afterEnd, change.beforeSlice)
+    }
+
+    fun promote(newer: String) {
+        stored = Stored.Snapshot(text(newer))
+    }
+
+    val text: String get() = (stored as Stored.Snapshot).text
 }
 
 /** Resolved undo target ready for [FieldEditing.undo], together with how many stack entries it consumes. */
@@ -68,9 +93,25 @@ internal data class ResolvedUndo(
  * and reopening the keyboard) preserve the stack. Sensitive or password fields never store history.
  */
 internal class EditSession(private val connection: () -> InputConnection?) {
+    // The expected field comes only from our own accepted writes. A later live read is
+    // evidence to compare it with, never a replacement for that evidence.
+    private var expected: ExpectedField? = null
+    fun writesFor(source: InputConnection) = expected.takeIf { source === owner && isOwned }
+
     private var identity = Any()
     private var owner: InputConnection? = null
     private val history = ArrayDeque<UndoEntry>()
+    private fun push(entry: UndoEntry) {
+        history.lastOrNull()?.compact(entry.text)
+        history.addLast(entry)
+    }
+
+    private fun pop(): UndoEntry {
+        val entry = history.removeLast()
+        history.lastOrNull()?.promote(entry.text)
+        return entry
+    }
+
     private var dirtySinceTop: Boolean = false
     private var activity: EditActivity = EditActivity.IDLE
     private var lastEditMs: Long = 0L
@@ -110,8 +151,12 @@ internal class EditSession(private val connection: () -> InputConnection?) {
             history.clear()
             owner = conn
         }
+        val before = record.textBefore
+        if (expected?.let { !it.matches(before, record.baseOffset) &&
+                !it.matches(record.expectedAfterText, record.baseOffset) } == true) history.clear()
+        expected = ExpectedField(record.expectedAfterText, record.baseOffset, record.afterEnd, record.afterEnd)
         val entry = UndoEntry(
-            text = record.textBefore,
+            text = before,
             caretStart = record.restoreCaretStart,
             caretEnd = record.restoreCaretEnd,
             baseOffset = record.baseOffset,
@@ -123,9 +168,9 @@ internal class EditSession(private val connection: () -> InputConnection?) {
         if (prev != null && !entry.isFullFieldClear && !prev.isFullFieldClear &&
             prev.text == entry.text && prev.baseOffset == entry.baseOffset
         ) {
-            history.removeLast()
+            pop()
         }
-        history.addLast(entry)
+        push(entry)
         dirtySinceTop = true
         activity = EditActivity.IDLE
         if (nowMs > 0L) lastEditMs = nowMs
@@ -156,27 +201,21 @@ internal class EditSession(private val connection: () -> InputConnection?) {
             owner = conn
             dirtySinceTop = false
         }
-        val prev = history.lastOrNull()
-        if (prev != null && !prev.isFullFieldClear && prev.text == text && prev.baseOffset == baseOffset) {
-            if (dirtyAfter) dirtySinceTop = true
-            if (operationId != null && prev.operationId == null) {
-                history.removeLast()
-                history.addLast(prev.copy(operationId = operationId))
-            }
-        } else {
-            history.addLast(
-                UndoEntry(
-                    text = text,
-                    caretStart = caretStart,
-                    caretEnd = caretEnd,
-                    baseOffset = baseOffset,
-                    operationId = operationId,
-                    exact = null,
-                    reason = reason,
-                ),
-            )
-            dirtySinceTop = dirtyAfter
+        val prior = expected
+        if (prior != null && !prior.matches(text, baseOffset)) {
+            if (history.lastOrNull()?.isFullFieldClear != true || text.isNotBlank()) history.clear()
         }
+        expected = ExpectedField(text, baseOffset, caretStart, caretEnd).also {
+            if (prior != null && prior.matches(text, baseOffset) && prior.caretAt(caretStart, caretEnd)) {
+                it.inheritComposition(prior)
+            }
+        }
+        val prev = history.lastOrNull()
+        if (prev != null && prev.exact == null && prev.text == text && prev.baseOffset == baseOffset) {
+            pop()
+        }
+        push(UndoEntry(text, caretStart, caretEnd, baseOffset, operationId, reason = reason))
+        dirtySinceTop = dirtyAfter
         if (nowMs > 0L) lastEditMs = nowMs
     }
 
@@ -235,8 +274,7 @@ internal class EditSession(private val connection: () -> InputConnection?) {
     /** Expires only an outlived Clear on top when external text appeared without going through this keyboard. */
     fun expireTopClear() {
         if (isOwned && history.lastOrNull()?.isFullFieldClear == true) {
-            history.removeLast()
-            if (history.isEmpty()) dirtySinceTop = false
+            forgetAll()
         }
     }
 
@@ -256,34 +294,33 @@ internal class EditSession(private val connection: () -> InputConnection?) {
             return ResolvedUndo(top.exact!!, popCount = 1, operationId = top.operationId)
         }
         if (live == null) return null
+        if (!live.valid || expected?.matches(live.text, live.offset) != true) {
+            forgetAll()
+            return null
+        }
+        var text = live.text
         for (idx in history.lastIndex downTo 0) {
             val entry = history[idx]
+            text = entry.text(text)
             val popCount = history.size - idx
             if (entry.isFullFieldClear) {
                 val isBlank = InputBufferBorder.scrub(live.text, packageName).isBlank()
                 if (isBlank) {
                     return ResolvedUndo(entry.exact!!, popCount = popCount, operationId = entry.operationId)
                 }
-                if (entry.baseOffset != live.offset) return null
-                val diff = TextEditPlanner.undoRecordRestoring(
-                    beforeText = entry.text,
-                    afterText = live.text,
-                    restoreCaretStart = entry.caretStart,
-                    restoreCaretEnd = entry.caretEnd,
-                    baseOffset = live.offset,
-                ) ?: continue
-                return ResolvedUndo(diff, popCount = popCount, operationId = entry.operationId)
+                return null
             }
             if (entry.baseOffset != live.offset) return null
             val exact = entry.exact
-            if (exact != null && live.text.equals(exact.expectedAfterText, ignoreCase = true)) {
+            if (exact != null) {
+                if (live.text != exact.expectedAfterText) return null
                 return ResolvedUndo(exact, popCount = popCount, operationId = entry.operationId)
             }
-            if (entry.text == live.text) {
+            if (text == live.text) {
                 continue
             }
             val diff = TextEditPlanner.undoRecordRestoring(
-                beforeText = entry.text,
+                beforeText = text,
                 afterText = live.text,
                 restoreCaretStart = entry.caretStart,
                 restoreCaretEnd = entry.caretEnd,
@@ -292,8 +329,7 @@ internal class EditSession(private val connection: () -> InputConnection?) {
             return ResolvedUndo(diff, popCount = popCount, operationId = entry.operationId)
         }
         // Every remaining checkpoint already matches the live field; nothing left to undo.
-        history.clear()
-        dirtySinceTop = false
+        forgetAll()
         return null
     }
 
@@ -302,15 +338,19 @@ internal class EditSession(private val connection: () -> InputConnection?) {
         activity = EditActivity.IDLE
         when (outcome) {
             EditOutcome.APPLIED -> {
-                repeat(popCount.coerceIn(0, history.size)) { history.removeLast() }
+                if (popCount !in 1..history.size) return
+                repeat(popCount - 1) { pop() }
+                val restored = pop()
+                expected = if (history.isEmpty()) null else ExpectedField(
+                    restored.text, restored.baseOffset, restored.caretStart, restored.caretEnd,
+                )
                 // Because consecutive checkpoints are distinct, the restored text differs from the next older entry.
                 dirtySinceTop = history.isNotEmpty()
             }
             EditOutcome.INCOMPLETE -> Unit
             else -> {
                 if (history.lastOrNull()?.isFullFieldClear != true && history.isNotEmpty()) {
-                    history.removeLast()
-                    dirtySinceTop = history.isNotEmpty()
+                    forgetAll()
                 }
             }
         }
@@ -318,6 +358,7 @@ internal class EditSession(private val connection: () -> InputConnection?) {
 
     private fun forgetAll() {
         owner = null
+        expected = null
         history.clear()
         dirtySinceTop = false
         activity = EditActivity.IDLE
@@ -529,7 +570,11 @@ internal class FieldEditing(
             after != null && after.offset == w.offset && after.text == plan.newText
         }
         if (!matches || !current()) return EditOutcome.UNCONFIRMED
-        ic.setSelection(w.offset + plan.newCaretStart, w.offset + plan.newCaretEnd)
-        return EditOutcome.APPLIED
+        val start = w.offset + plan.newCaretStart
+        val end = w.offset + plan.newCaretEnd
+        if (!ic.setSelection(start, end)) return EditOutcome.UNCONFIRMED
+        val restored = border.neighbors() ?: return EditOutcome.UNCONFIRMED
+        return if (current() && restored.offset + restored.start == start && restored.offset + restored.end == end
+        ) EditOutcome.APPLIED else EditOutcome.UNCONFIRMED
     }
 }

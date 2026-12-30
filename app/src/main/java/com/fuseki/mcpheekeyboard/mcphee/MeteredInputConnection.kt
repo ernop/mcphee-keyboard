@@ -25,6 +25,8 @@ internal class MeteredInputConnection(
     private val clock: FieldEditClock,
 ) : InputConnectionWrapper(host, false) {
 
+    internal var undoSession: EditSession? = null
+
     private inline fun sending(count: EditMeter.() -> Unit) {
         clock.edited()
         meter.count()
@@ -32,40 +34,40 @@ internal class MeteredInputConnection(
 
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
         sending { onCompose(text) }
-        return super.setComposingText(text, newCursorPosition)
+        return super.setComposingText(text, newCursorPosition).also { if (it) undoSession?.writesFor(this)?.write(text, newCursorPosition, composing = true) }
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     override fun setComposingText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
         sending { onCompose(text) }
-        return super.setComposingText(text, newCursorPosition, textAttribute)
+        return super.setComposingText(text, newCursorPosition, textAttribute).also { if (it) undoSession?.writesFor(this)?.write(text, newCursorPosition, composing = true) }
     }
 
     override fun setComposingRegion(start: Int, end: Int): Boolean {
         sending { onComposingRegion(start, end) }
-        return super.setComposingRegion(start, end)
+        return super.setComposingRegion(start, end).also { if (it) undoSession?.writesFor(this)?.composingRegion(start, end) }
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     override fun setComposingRegion(start: Int, end: Int, textAttribute: TextAttribute?): Boolean {
         sending { onComposingRegion(start, end) }
-        return super.setComposingRegion(start, end, textAttribute)
+        return super.setComposingRegion(start, end, textAttribute).also { if (it) undoSession?.writesFor(this)?.composingRegion(start, end) }
     }
 
     override fun finishComposingText(): Boolean {
         sending { onComposingFinished() }
-        return super.finishComposingText()
+        return super.finishComposingText().also { if (it) undoSession?.writesFor(this)?.finishComposition() }
     }
 
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
         sending { onCommit(text) }
-        return super.commitText(text, newCursorPosition)
+        return super.commitText(text, newCursorPosition).also { if (it) undoSession?.writesFor(this)?.write(text, newCursorPosition, composing = false) }
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
         sending { onCommit(text) }
-        return super.commitText(text, newCursorPosition, textAttribute)
+        return super.commitText(text, newCursorPosition, textAttribute).also { if (it) undoSession?.writesFor(this)?.write(text, newCursorPosition, composing = false) }
     }
 
     override fun commitCompletion(text: CompletionInfo?): Boolean {
@@ -98,12 +100,18 @@ internal class MeteredInputConnection(
         textAttribute: TextAttribute?,
     ): Boolean {
         sending { onReplace(start, end, text) }
-        return super.replaceText(start, end, text, newCursorPosition, textAttribute)
+        return super.replaceText(start, end, text, newCursorPosition, textAttribute).also {
+            if (it) undoSession?.writesFor(this)?.apply {
+                finishComposition()
+                select(start, end)
+                write(text, newCursorPosition, false)
+            }
+        }
     }
 
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
         sending { onDelete(beforeLength.toLong() + afterLength) }
-        return super.deleteSurroundingText(beforeLength, afterLength)
+        return super.deleteSurroundingText(beforeLength, afterLength).also { if (it) undoSession?.writesFor(this)?.delete(beforeLength, afterLength) }
     }
 
     override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
@@ -113,7 +121,7 @@ internal class MeteredInputConnection(
 
     override fun setSelection(start: Int, end: Int): Boolean {
         sending { onSelection(start, end) }
-        return super.setSelection(start, end)
+        return super.setSelection(start, end).also { if (it) undoSession?.writesFor(this)?.select(start, end) }
     }
 
     override fun performContextMenuAction(id: Int): Boolean {

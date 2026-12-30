@@ -46,4 +46,4 @@ Most phone keyboards only suggest while you are on the current word and leave ea
 
 ## Local & Yours to Control
 
-Word prediction, proofreading, touch calibration, clipboard history, and handwritten PNG card export all run locally on the phone with no account or cloud sync, and nothing typed in password fields is recorded. Optional live voice dictation (Gemini Transcribe Live with your personal dictionary and contacts), AI rewrite, and cloud image tools stay off unless you enter your own API key in Settings.
+Word prediction, proofreading, touch calibration, clipboard history, and handwritten PNG card export all run locally on the phone with no account or cloud sync, and nothing typed in password fields is recorded. Optional live voice dictation (Gemini Transcribe Live, microphone audio without personal vocabulary), AI rewrite, and cloud image tools stay off unless you enter your own API key in Settings.

@@ -170,6 +170,12 @@ class LlmConfigStoreTest {
         )
         assertEquals("img-gemini-key" to VoiceApiKeySource.IMAGE_GEMINI, fromImage.effectiveVoiceApiKeyWithSource())
 
+        val proxy = fromImage.copy(imageGen = fromImage.effectiveImageGen().withProviderSettings(
+            provider = ImageProvider.GOOGLE_GEMINI, model = "proxy",
+            endpointUrl = "https://proxy.example/v1beta", apiKey = "fake-proxy-key",
+        ))
+        assertEquals("" to VoiceApiKeySource.NONE, proxy.effectiveVoiceApiKeyWithSource())
+
         val fromAi = fromImage.copy(endpointUrl = LlmConfig.PRESET_GEMINI_URL, model = LlmConfig.PRESET_GEMINI_MODEL)
             .withApiKeyForCurrentOrigin("ai-gemini-key")
         assertEquals("ai-gemini-key" to VoiceApiKeySource.AI_GEMINI, fromAi.effectiveVoiceApiKeyWithSource())

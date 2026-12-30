@@ -36,7 +36,19 @@ internal class BackspaceScrubSession private constructor(
         previewedStep = step.coerceIn(0, maxStep)
     }
 
+    fun matches(original: EditorWindow, live: EditorWindow?): Boolean {
+        val selection = previewSelectionFor(previewedStep) ?: return false
+        return live != null && live.valid && live.offset == original.offset && live.text == original.text &&
+            live.offset + live.start == selection.first && live.offset + live.end == selection.second
+    }
+
     companion object {
+        fun at(w: EditorWindow): BackspaceScrubSession {
+            require(w.valid)
+            return create(w.text.substring(0, w.low), w.high - w.low,
+                w.offset + w.start, w.offset + w.end, w.offset + w.high)
+        }
+
         fun create(
             beforeSelection: String,
             selectedChars: Int = 0,

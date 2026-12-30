@@ -48,6 +48,6 @@ class RecordedRowsWiringTest {
     /** The Undo of a Clear can outlast the session that saw the text taken out. */
     @Test
     fun theRecordingIsToldWhatTheUndoOfAClearGivesBack() {
-        assertInOrder("undoCurrent", "enteredText.onUndo(record.beforeSlice)", "editor.undo(record)")
+        assertInOrder("undoCurrent", "editor.undo(record)", "if (outcome == EditOutcome.APPLIED && record.isFullFieldClear) enteredText.onUndo(record.beforeSlice)")
     }
 }

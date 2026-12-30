@@ -43,32 +43,33 @@ internal object Deletion {
      * with them the word before them and its marks, or an emoji. A line break goes by itself, and so do the spaces
      * that begin a line. 0 when there is nothing.
      */
-    fun lastWord(before: String): Int {
-        val text = before.trimEnd { it.isWhitespace() && it !in LINE_ENDS }
-        val spaces = before.length - text.length
-        if (text.isEmpty()) return spaces
-        if (text.last() in LINE_ENDS) return if (spaces > 0) spaces else if (text.endsWith("\r\n")) 2 else 1
-        val marks = text.takeLastWhile(::isMark).length
-        val word = TextEditPlanner.findCursorWord(text.dropLast(marks), "")?.charsBefore ?: 0
-        return spaces + if (marks + word > 0) marks + word else lastSign(text) ?: 0
+    fun lastWord(before: String): Int = before.length - stop(before, before.length, signs(before))
+
+    private fun stop(text: String, end: Int, signs: BreakIterator): Int {
+        var i = end
+        while (i > 0 && text[i - 1].isWhitespace() && text[i - 1] !in LINE_ENDS) i--
+        if (i == 0) return 0
+        if (text[i - 1] in LINE_ENDS) {
+            if (i < end) return i
+            return if (i >= 2 && text.startsWith("\r\n", i - 2)) i - 2 else i - 1
+        }
+        var bare = i
+        while (bare > 0 && isMark(text[bare - 1])) bare--
+        val word = TextEditPlanner.wordStart(text, bare)
+        if (word < i) return word
+        val start = signs.preceding(i)
+        return if (start >= 0 && isEmoji(text.substring(start, i))) start
+            else i - Character.charCount(text.codePointBefore(i))
     }
 
-    /**
-     * Cumulative UTF-16 lengths before the caret for reversible Backspace scrubbing, starting at `0`
-     * (cancel) and stepping backward one [lastWord] stop at a time to the start of [before].
-     */
+    /** Scan backwards without copying the rest of a document at each word. */
     fun wordStopsBefore(before: String): IntArray {
-        if (before.isEmpty()) return intArrayOf(0)
-        val stops = ArrayList<Int>(16)
-        stops.add(0)
-        var remaining = before
-        var total = 0
-        while (remaining.isNotEmpty()) {
-            val step = lastWord(remaining)
-            if (step <= 0 || step > remaining.length) break
-            total += step
-            stops.add(total)
-            remaining = remaining.substring(0, remaining.length - step)
+        val stops = arrayListOf(0)
+        val signs = signs(before)
+        var end = before.length
+        while (end > 0) {
+            end = stop(before, end, signs)
+            stops.add(before.length - end)
         }
         return stops.toIntArray()
     }

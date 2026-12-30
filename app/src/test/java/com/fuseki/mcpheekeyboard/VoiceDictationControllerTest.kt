@@ -130,8 +130,8 @@ class VoiceDictationControllerTest {
         var onEnded: (VoiceSessionSnapshot) -> Unit = {}
 
         override fun hasRecordAudioPermission() = permission
-        override fun hasApiKey() = apiKeyConfigured
         override fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter? {
+            if (!apiKeyConfigured) throw com.fuseki.mcpheekeyboard.voice.VoiceStartFailure(VoiceError.API_KEY_MISSING)
             created++
             return if (available) Mic(listener, this).also(mics::add) else null
         }
@@ -205,10 +205,10 @@ class VoiceDictationControllerTest {
             "error while inserting" to { controller.stop(); mic.error(VoiceError.AUDIO) },
             "silence while inserting" to { controller.stop(); mic.error(VoiceError.NO_MATCH) },
             "empty final while inserting" to { controller.stop(); mic.final("") },
-            "no answer while inserting" to { controller.stop(); timers.last().run() },
+            "no answer while inserting" to { controller.stop(); mic.error(VoiceError.NETWORK_TIMEOUT) },
             "refused stop" to { stopError = IllegalStateException("binder dead"); controller.stop() },
             "silence while pausing" to { controller.pause(); mic.error(VoiceError.NO_MATCH) },
-            "no answer while pausing" to { controller.pause(); timers.last().run() },
+            "no answer while pausing" to { controller.pause(); mic.error(VoiceError.NETWORK_TIMEOUT) },
             "error while set aside" to { controller.setAside(); mic.error(VoiceError.CLIENT) },
             "keyboard destroyed" to { controller.destroy() },
         )
@@ -363,12 +363,12 @@ class VoiceDictationControllerTest {
     @Test
     fun aDictationThatStopsWithoutWordsEnds() {
         val endings = listOf(
-            Ending("paused before the recognizer was ready", VoiceEnd.NO_WORDS) { controller.start(); controller.pause() },
+            Ending("paused before the recognizer was ready", VoiceEnd.NO_WORDS) { controller.start(); controller.pause(); mic.final(null) },
             Ending("paused, silence", VoiceEnd.NO_WORDS) { listening(); controller.pause(); mic.error(VoiceError.NO_MATCH) },
             Ending("paused while the recognizer restarts", VoiceEnd.NO_WORDS) { listening(); mic.final(null); controller.pause() },
-            Ending("typing before the recognizer was ready", VoiceEnd.NO_WORDS) { controller.start(); controller.setAside() },
+            Ending("typing before the recognizer was ready", VoiceEnd.NO_WORDS) { controller.start(); controller.setAside(); mic.final(null) },
             Ending("typing, empty final", VoiceEnd.NO_WORDS) { listening(); controller.setAside(); mic.final("") },
-            Ending("typing, no answer", VoiceEnd.ERROR, "VOICE_STOP_TIMEOUT") { listening(); controller.setAside(); timers.last().run() },
+            Ending("typing, no answer", VoiceEnd.ERROR, VoiceError.NETWORK_TIMEOUT.code) { listening(); controller.setAside(); mic.error(VoiceError.NETWORK_TIMEOUT) },
             Ending("typing, recognizer error", VoiceEnd.ERROR, "VOICE_CLIENT") {
                 listening(); controller.setAside(); mic.error(VoiceError.CLIENT)
             },
@@ -635,6 +635,24 @@ class VoiceDictationControllerTest {
     }
 
     @Test
+    fun pauseAndInsertDrainOpeningAudioEvenOnARollover() {
+        val bench = Bench()
+        bench.controller.start()
+        bench.controller.pause()
+        assertEquals(1, bench.mic.stopped)
+        bench.mic.final("one")
+        assertEquals(VoiceSessionState.PAUSED, bench.state)
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        bench.mic.listener.onEndOfSegmentedSession()
+        bench.timers.last().run()
+        bench.controller.stop()
+        assertEquals(1, bench.mic.stopped)
+        bench.mic.final("two")
+        assertEquals(listOf("one two"), bench.insertedTexts)
+    }
+
+    @Test
     fun aSecondTapWhileFinalizingWaitsForTheSameLastWords() {
         for (firstTap in listOf<Bench.() -> Unit>({ controller.stop() }, { controller.pause() })) {
             val bench = Bench().listening("one")
@@ -654,7 +672,7 @@ class VoiceDictationControllerTest {
         val bench = Bench().listening("one")
         val sid = bench.controller.activeSessionId
         bench.controller.stop()
-        val firstTimeout = bench.timers.last()
+        val firstPass = bench.mic
         bench.controller.pause()
         bench.mic.final("two")
         assertEquals(VoiceSessionState.PAUSED, bench.state)
@@ -662,14 +680,14 @@ class VoiceDictationControllerTest {
         bench.mic.ready()
         bench.controller.stop()
         assertEquals(sid, bench.controller.activeSessionId)
-        firstTimeout.run()
+        firstPass.error(VoiceError.NETWORK_TIMEOUT)
         assertEquals(VoiceSessionState.FINISHING, bench.state)
 
-        bench.timers.last().run()
+        bench.mic.error(VoiceError.NETWORK_TIMEOUT)
         assertTrue("Nothing is inserted without the last words", bench.inserted.isEmpty())
         assertEquals(VoiceSessionState.INTERRUPTED, bench.state)
-        assertEquals("VOICE_STOP_TIMEOUT", bench.now.errorCode)
-        assertEquals(listOf("VOICE_STOP_TIMEOUT"), bench.errors)
+        assertEquals(VoiceError.NETWORK_TIMEOUT.code, bench.now.errorCode)
+        assertEquals(listOf(VoiceError.NETWORK_TIMEOUT.code), bench.errors)
         assertEquals("one two", bench.text)
         bench.controller.stop()
         assertEquals(listOf("one two"), bench.insertedTexts)
@@ -1784,7 +1802,7 @@ class VoiceDictationControllerTest {
         fun Bench.waited() = upMs - inserted.last().insertTappedAtMs!!
         val stops = mapOf<String, Bench.() -> Unit>(
             "last words not confirmed" to { pass(1_500); mic.final(null) },
-            "no answer" to { pass(1_500); timers.last().run() },
+            "no answer" to { pass(1_500); mic.error(VoiceError.NETWORK_TIMEOUT) },
             "an error" to { pass(1_500); mic.error(VoiceError.NETWORK) },
             "Pause after Insert" to { pass(1_500); controller.pause(); pass(700); mic.final("two") },
             "typing after Insert" to { pass(1_500); controller.setAside(); pass(700); mic.final("two") },

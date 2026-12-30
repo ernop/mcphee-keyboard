@@ -90,7 +90,7 @@ class ContentWithheldTest {
         assertEquals(
             setOf(
                 "onRequestContextualSynonyms", "onAiRunAction", "onPngRunAiPrompt", "onPngOpenStudio",
-                "onOpenFullScreenWriter", "onSaveFieldAsPhrase", "dictationWords",
+                "onOpenFullScreenWriter", "onSaveFieldAsPhrase",
             ),
             senders.keys,
         )
@@ -133,7 +133,9 @@ class ContentWithheldTest {
         fun functionsWith(part: String) = ServiceSource.functions.filterValues { part in it }.keys
         assertEquals(setOf("withholdFor", "pasteCurrent", "onPersonalSnippetClicked", "commitVoiceDictation"), functionsWith("withholdFor("))
         assertEquals(setOf("withholdFor", "noticePrivateText", "markSensitivePasteForCurrentField"), functionsWith("markSensitivePasteForCurrentField("))
-        assertEquals(setOf("noticePrivateText", "observeField", "scheduleAnalyze"), functionsWith("noticePrivateText("))
+        assertEquals(setOf("noticePrivateText", "observeField", "scheduleAnalyze", "setUndoRecord", "rememberWriterReturn",
+            "captureWaypointIfNeeded", "captureDeleteWaypointIfNeeded", "capturePostEditWaypoint",
+            "onEditCommand", "undoCurrent", "onBackspaceScrubStart", "checkVoicePrivacy"), functionsWith("noticePrivateText("))
         for ((function, parts) in mapOf(
             "observeField" to listOf("noticePrivateText(reading.text)\n", "if (!shouldRecordTelemetry()) return\n", "enteredText.observe(reading)"),
             "scheduleAnalyze" to listOf("readExtractedText(ic)", "noticePrivateText(text)\n", "shouldRecordTelemetry()", "recordMessageRevisionIfChanged("),

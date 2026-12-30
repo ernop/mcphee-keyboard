@@ -66,15 +66,7 @@ object TextEditPlanner {
      * UTF-16 code-unit counts [charsBefore] and [charsAfter] relative to the caret.
      */
     fun findCursorWord(beforeCursor: String, afterCursor: String): CursorWordContext? {
-        var left = beforeCursor.length
-        while (left > 0) {
-            val c = beforeCursor[left - 1]
-            if (isWordCoreChar(c) || isWordConnectorChar(c)) {
-                left--
-            } else {
-                break
-            }
-        }
+        val left = wordStart(beforeCursor, beforeCursor.length)
         var right = 0
         while (right < afterCursor.length) {
             val c = afterCursor[right]
@@ -107,6 +99,13 @@ object TextEditPlanner {
             charsBefore = caret - trimStart,
             charsAfter = trimEnd - caret,
         )
+    }
+
+    internal fun wordStart(text: String, end: Int): Int {
+        var start = end
+        while (start > 0 && (isWordCoreChar(text[start - 1]) || isWordConnectorChar(text[start - 1]))) start--
+        while (start < end && isWordConnectorChar(text[start])) start++
+        return start
     }
 
     private fun isWordCoreChar(ch: Char): Boolean = ch.isLetterOrDigit() || ch == '_'

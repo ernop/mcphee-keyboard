@@ -148,10 +148,12 @@ class PressEndTest {
     }
 
     @Test
-    fun aBackspaceScrubCommitsOnLiftOrSecondThumbAndCancelsOnSystemCancel() {
+    fun aBackspaceScrubCommitsOnlyOnTheOwningLift() {
         val active = backspaceScrub(initialTravelPx = 50f)
         assertEquals(PressOutcome.CommitBackspaceScrub(2), active.outcomeAt(PressEnd.LIFT, 0 to 1))
-        assertEquals(PressOutcome.CommitBackspaceScrub(2), active.outcomeAt(PressEnd.OTHER_FINGER, null))
+        assertEquals(PressOutcome.CancelBackspaceScrub, active.outcomeAt(PressEnd.OTHER_FINGER, null))
+        assertEquals(PressOutcome.CancelBackspaceScrub, active.outcomeAt(PressEnd.OTHER_FINGER, 0 to 1))
+        assertEquals(PressOutcome.CancelBackspaceScrub, active.outcomeAt(PressEnd.LIFT, null))
         assertEquals(PressOutcome.CancelBackspaceScrub, active.outcomeAt(PressEnd.SYSTEM_CANCEL, null))
 
         val returned = backspaceScrub(initialTravelPx = 0f)

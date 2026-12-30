@@ -246,6 +246,11 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStop() {
+        if (voiceTestJob?.isActive == true) renderVoiceStatus(currentLlmConfig)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         val before = currentLlmConfig
@@ -1012,18 +1017,7 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.buttonSaveVoice).setOnClickListener {
-            val model = editVoiceModel.text?.toString()?.trim().orEmpty()
-                .ifEmpty { VoiceTranscribeConfig.DEFAULT_MODEL }
-            val key = editVoiceApiKey.text?.toString()?.trim().orEmpty()
-            storeLlmConfig({ stored ->
-                val base = stored.effectiveVoiceTranscribe()
-                stored.copy(
-                    voiceTranscribe = base.copy(
-                        apiKey = key,
-                        model = model,
-                    ),
-                )
-            }) {
+            storeLlmConfig(::voiceCandidate) {
                 populateVoiceFields(currentLlmConfig)
                 updateUnsavedGuard()
                 Toast.makeText(this, "Saved voice settings", Toast.LENGTH_SHORT).show()
@@ -1038,15 +1032,8 @@ class SettingsActivity : AppCompatActivity() {
                 textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
                 return@setOnClickListener
             }
-            val model = editVoiceModel.text?.toString()?.trim().orEmpty()
-                .ifEmpty { VoiceTranscribeConfig.DEFAULT_MODEL }
-            val typedKey = editVoiceApiKey.text?.toString()?.trim().orEmpty()
-            val candidateConfig = currentLlmConfig.copy(
-                voiceTranscribe = currentLlmConfig.effectiveVoiceTranscribe().copy(
-                    apiKey = typedKey,
-                    model = model,
-                ),
-            )
+            val candidateConfig = voiceCandidate(currentLlmConfig)
+            val model = candidateConfig.effectiveVoiceTranscribe().effectiveModel()
             val effectiveKey = candidateConfig.effectiveVoiceApiKey()
             if (effectiveKey.isEmpty()) {
                 textVoiceStatus.text = "VOICE_API_KEY_MISSING: Gemini API key needed for voice dictation"
@@ -1057,7 +1044,9 @@ class SettingsActivity : AppCompatActivity() {
             textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
             buttonTestVoice.text = "Cancel"
             voiceTestJob = scope.launch {
-                val res = GeminiTranscribeEngineFactory.testConnection(effectiveKey, model)
+                val res = GeminiTranscribeEngineFactory.testConnection(
+                    effectiveKey, model, candidateConfig.effectiveVoiceTranscribe().effectiveLanguageCodes(),
+                )
                 buttonTestVoice.text = "Test"
                 when (res) {
                     is VoiceTestResult.Success -> {
@@ -1073,6 +1062,13 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun voiceCandidate(cfg: LlmConfig): LlmConfig = cfg.copy(
+        voiceTranscribe = cfg.effectiveVoiceTranscribe().copy(
+            apiKey = editVoiceApiKey.text.toString().trim(),
+            model = editVoiceModel.text.toString().trim().ifEmpty { VoiceTranscribeConfig.DEFAULT_MODEL },
+        ),
+    )
+
     private fun populateVoiceFields(cfg: LlmConfig) {
         val voice = cfg.effectiveVoiceTranscribe()
         isUpdatingAiFields = true
@@ -1087,6 +1083,9 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun renderVoiceStatus(cfg: LlmConfig) {
+        voiceTestJob?.cancel()
+        voiceTestJob = null
+        buttonTestVoice.text = "Test"
         val unsaved = voiceFieldEntries().changedFrom(filledVoice)
         val notSaved = if (unsaved.isEmpty()) "" else "\nNot saved: ${unsaved.joinToString()}"
         cfg.unreadable?.let {
@@ -1094,19 +1093,20 @@ class SettingsActivity : AppCompatActivity() {
             textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.error))
             return
         }
-        val model = cfg.effectiveVoiceTranscribe().effectiveModel()
-        val (_, source) = cfg.effectiveVoiceApiKeyWithSource()
+        val candidate = voiceCandidate(cfg)
+        val model = candidate.effectiveVoiceTranscribe().effectiveModel()
+        val (_, source) = candidate.effectiveVoiceApiKeyWithSource()
         when (source) {
             VoiceApiKeySource.VOICE -> {
-                textVoiceStatus.text = "Ready: $model (dedicated Gemini key set · personal dictionary & contacts active).$notSaved"
+                textVoiceStatus.text = "Configured · $model (dedicated Gemini key set · audio only, no personal vocabulary).$notSaved"
                 textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
             }
             VoiceApiKeySource.AI_GEMINI -> {
-                textVoiceStatus.text = "Ready: $model (using Gemini AI API key · personal dictionary & contacts active).$notSaved"
+                textVoiceStatus.text = "Configured · $model (using Gemini AI API key · audio only, no personal vocabulary).$notSaved"
                 textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
             }
             VoiceApiKeySource.IMAGE_GEMINI -> {
-                textVoiceStatus.text = "Ready: $model (using Gemini Image API key · personal dictionary & contacts active).$notSaved"
+                textVoiceStatus.text = "Configured · $model (using Gemini Image API key · audio only, no personal vocabulary).$notSaved"
                 textVoiceStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
             }
             VoiceApiKeySource.NONE -> {

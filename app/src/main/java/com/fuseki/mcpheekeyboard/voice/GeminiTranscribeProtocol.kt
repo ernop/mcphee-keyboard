@@ -8,8 +8,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -67,7 +65,8 @@ internal object GeminiTranscribeProtocol {
      * Cleans, deduplicates (case-insensitively, preserving priority order), and applies the external
      * [MAX_CUSTOM_VOCABULARY] contract limit.
      */
-    fun sanitizeVocabulary(words: List<String>, maxCount: Int = MAX_CUSTOM_VOCABULARY): List<String> {
+    fun sanitizeVocabulary(words: List<String>): List<String> {
+        val maxCount = MAX_CUSTOM_VOCABULARY
         if (words.isEmpty() || maxCount <= 0) return emptyList()
         val seen = HashSet<String>(minOf(words.size, maxCount))
         val out = ArrayList<String>(minOf(words.size, maxCount))
@@ -81,6 +80,8 @@ internal object GeminiTranscribeProtocol {
         }
         return out
     }
+
+    fun validHeader(value: String): Boolean = value.isNotEmpty() && value.all { it.code in 33..126 }
 
     /** Builds the opening `setup` frame sent right after the WebSocket connects. */
     fun buildSetupJson(
@@ -101,6 +102,7 @@ internal object GeminiTranscribeProtocol {
                     }
                 }
                 putJsonObject("inputAudioTranscription") {
+                    put("mode", "VERBATIM")
                     if (cleanLanguages.isNotEmpty()) {
                         putJsonArray("languageCodes") {
                             for (lang in cleanLanguages) add(JsonPrimitive(lang))
@@ -123,21 +125,32 @@ internal object GeminiTranscribeProtocol {
 
     /**
      * Parses one server JSON frame (arriving as either a text or UTF-8 binary WebSocket message)
-     * into ordered domain events. Returns an empty list on non-object or malformed payloads.
+     * into ordered domain events. A malformed frame ends the pass without quoting the payload.
      */
     fun parseServerEvents(rawJson: String): List<GeminiServerEvent> {
-        val trimmed = rawJson.trim()
-        if (trimmed.isEmpty()) return emptyList()
-        val root = runCatching { json.parseToJsonElement(trimmed) }.getOrNull() as? JsonObject ?: return emptyList()
-
+        val malformed = listOf(GeminiServerEvent.ProtocolError(null, "MALFORMED_FRAME", null))
+        val parsed = runCatching { json.parseToJsonElement(rawJson) }
+        val root = parsed.getOrNull() as? JsonObject ?: return malformed
+        fun JsonObject.badObject(vararg fields: String) = fields.any { it in this && this[it] !is JsonObject }
+        if (root.badObject("error", "setupComplete", "voiceActivity", "serverContent", "goAway")) return malformed
+        val content = root["serverContent"] as? JsonObject
+        if (content != null) {
+            for (name in listOf("inputTranscription", "interimInputTranscription")) {
+                if (content.badObject(name)) return malformed
+                val segment = content[name] as? JsonObject ?: continue
+                if ("text" in segment && (segment["text"] as? JsonPrimitive)?.isString != true) return malformed
+            }
+            for (name in listOf("generationComplete", "turnComplete")) {
+                if (name in content && (content[name] as? JsonPrimitive)?.booleanOrNull == null) return malformed
+            }
+        }
         val events = ArrayList<GeminiServerEvent>(3)
-
         (root["error"] as? JsonObject)?.let { err ->
             events.add(
                 GeminiServerEvent.ProtocolError(
-                    code = err["code"]?.jsonPrimitive?.intOrNull,
-                    status = err["status"]?.jsonPrimitive?.contentOrNull,
-                    message = err["message"]?.jsonPrimitive?.contentOrNull,
+                    code = (err["code"] as? JsonPrimitive)?.intOrNull,
+                    status = (err["status"] as? JsonPrimitive)?.contentOrNull,
+                    message = (err["message"] as? JsonPrimitive)?.contentOrNull,
                 ),
             )
         }
@@ -147,26 +160,26 @@ internal object GeminiTranscribeProtocol {
         }
 
         val voiceActivityType = (root["voiceActivity"] as? JsonObject)
-            ?.get("type")?.jsonPrimitive?.contentOrNull
+            ?.get("type")?.let { it as? JsonPrimitive }?.contentOrNull
         if (voiceActivityType == "ACTIVITY_START") {
             events.add(GeminiServerEvent.ActivityStart)
         }
 
-        (root["serverContent"] as? JsonObject)?.let { content ->
+        content?.let {
             val interim = (content["interimInputTranscription"] as? JsonObject)
-                ?.get("text")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                ?.get("text")?.let { it as? JsonPrimitive }?.contentOrNull?.trim().orEmpty()
             if (interim.isNotEmpty()) {
                 events.add(GeminiServerEvent.InterimTranscript(interim))
             }
 
             val finalText = (content["inputTranscription"] as? JsonObject)
-                ?.get("text")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                ?.get("text")?.let { it as? JsonPrimitive }?.contentOrNull?.trim().orEmpty()
             if (finalText.isNotEmpty()) {
                 events.add(GeminiServerEvent.FinalTranscript(finalText))
             }
 
-            val genComplete = content["generationComplete"]?.jsonPrimitive?.booleanOrNull == true
-            val turnComplete = content["turnComplete"]?.jsonPrimitive?.booleanOrNull == true
+            val genComplete = (content["generationComplete"] as? JsonPrimitive)?.booleanOrNull == true
+            val turnComplete = (content["turnComplete"] as? JsonPrimitive)?.booleanOrNull == true
             if (genComplete || turnComplete) {
                 events.add(GeminiServerEvent.TurnComplete)
             }
@@ -177,7 +190,7 @@ internal object GeminiTranscribeProtocol {
         }
 
         (root["goAway"] as? JsonObject)?.let { goAway ->
-            events.add(GeminiServerEvent.GoAway(goAway["timeLeft"]?.jsonPrimitive?.contentOrNull))
+            events.add(GeminiServerEvent.GoAway((goAway["timeLeft"] as? JsonPrimitive)?.contentOrNull))
         }
 
         return events

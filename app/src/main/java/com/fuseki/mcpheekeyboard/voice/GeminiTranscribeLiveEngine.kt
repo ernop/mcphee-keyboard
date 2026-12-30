@@ -23,7 +23,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 /** Result of a live WebSocket handshake check against Gemini Transcribe Live from Settings. */
@@ -39,6 +39,7 @@ sealed interface VoiceTestResult {
 internal class GeminiTranscribeEngineFactory(
     private val context: Context,
     private val configProvider: () -> LlmConfig,
+    private val withheld: () -> Boolean,
     private val mainHandler: Handler = Handler(Looper.getMainLooper()),
     private val httpClient: OkHttpClient = sharedClient,
 ) : VoiceEngineFactory {
@@ -47,15 +48,17 @@ internal class GeminiTranscribeEngineFactory(
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
-    override fun hasApiKey(): Boolean = configProvider().effectiveVoiceApiKey().isNotBlank()
-
     override fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter? {
+        if (withheld()) throw VoiceStartFailure(VoiceError.PRIVATE)
         val cfg = configProvider()
+        if (cfg.unreadable != null) throw VoiceStartFailure(VoiceError.CONFIG)
         val apiKey = cfg.effectiveVoiceApiKey()
-        if (apiKey.isBlank()) return null
+        if (apiKey.isBlank()) throw VoiceStartFailure(VoiceError.API_KEY_MISSING)
+        if (!GeminiTranscribeProtocol.validHeader(apiKey)) throw VoiceStartFailure(VoiceError.AUTH_FAILED)
         val voiceCfg = cfg.effectiveVoiceTranscribe()
         return GeminiTranscribeLiveAdapter(
             apiKey = apiKey,
+            withheld = withheld,
             model = voiceCfg.effectiveModel(),
             languageCodes = voiceCfg.effectiveLanguageCodes(),
             listener = listener,
@@ -69,6 +72,9 @@ internal class GeminiTranscribeEngineFactory(
 
         internal val sharedClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .retryOnConnectionFailure(false)
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
                 .writeTimeout(10, TimeUnit.SECONDS)
@@ -83,7 +89,10 @@ internal class GeminiTranscribeEngineFactory(
         suspend fun testConnection(
             apiKey: String,
             model: String,
-            httpClient: OkHttpClient = sharedClient,
+            languageCodes: List<String>,
+            sockets: WebSocket.Factory = sharedClient,
+            timeoutMs: Long = sharedClient.connectTimeoutMillis.toLong(),
+            now: () -> Long = SystemClock::uptimeMillis,
         ): VoiceTestResult {
             val cleanKey = apiKey.trim()
             if (cleanKey.isEmpty()) {
@@ -92,108 +101,145 @@ internal class GeminiTranscribeEngineFactory(
             val normalizedModel = GeminiTranscribeProtocol.normalizeModel(model)
             val setupJson = GeminiTranscribeProtocol.buildSetupJson(
                 model = normalizedModel,
-                languageCodes = emptyList(),
+                languageCodes = languageCodes,
                 customVocabulary = emptyList(),
             )
-            val startedMs = SystemClock.uptimeMillis()
+            val startedMs = now()
 
-            return suspendCancellableCoroutine { cont ->
-                val settled = AtomicBoolean(false)
-                var wsRef: WebSocket? = null
-                val timeoutHandler = Handler(Looper.getMainLooper())
-                val timeoutTask = Runnable {
-                    if (settled.compareAndSet(false, true)) {
-                        wsRef?.cancel()
-                        cont.resume(VoiceTestResult.Error(VoiceError.NETWORK_TIMEOUT.code, VoiceError.NETWORK_TIMEOUT.userMessage))
-                    }
-                }
-                timeoutHandler.postDelayed(timeoutTask, TEST_TIMEOUT_MS)
-
-                fun finish(result: VoiceTestResult, ws: WebSocket? = wsRef) {
-                    if (!settled.compareAndSet(false, true)) return
-                    timeoutHandler.removeCallbacks(timeoutTask)
-                    if (result is VoiceTestResult.Success) {
-                        runCatching { ws?.close(1000, "test_complete") }
-                    } else {
-                        runCatching { ws?.cancel() }
-                    }
-                    cont.resume(result)
-                }
-
-                val request = Request.Builder()
-                    .url(GeminiTranscribeProtocol.WEBSOCKET_URL)
-                    .header(GeminiTranscribeProtocol.API_KEY_HEADER, cleanKey)
-                    .build()
-
-                val wsListener = object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        if (!webSocket.send(setupJson)) {
-                            finish(VoiceTestResult.Error(VoiceError.NETWORK.code, "Failed to send setup frame"), webSocket)
-                        }
+            if (!GeminiTranscribeProtocol.validHeader(cleanKey)) {
+                return VoiceTestResult.Error(VoiceError.AUTH_FAILED.code, "Invalid Gemini key format")
+            }
+            return withTimeoutOrNull(timeoutMs) {
+                suspendCancellableCoroutine<VoiceTestResult> { cont ->
+                    val settled = AtomicBoolean()
+                    fun finish(result: VoiceTestResult, ws: WebSocket) {
+                        if (!settled.compareAndSet(false, true)) return
+                        if (result is VoiceTestResult.Success) ws.close(1000, "test_complete") else ws.cancel()
+                        cont.resume(result)
                     }
 
-                    override fun onMessage(webSocket: WebSocket, text: String) {
-                        handlePayload(webSocket, text)
-                    }
+                    val request = Request.Builder()
+                        .url(GeminiTranscribeProtocol.WEBSOCKET_URL)
+                        .header(GeminiTranscribeProtocol.API_KEY_HEADER, cleanKey)
+                        .build()
 
-                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                        handlePayload(webSocket, bytes.utf8())
-                    }
-
-                    private fun handlePayload(webSocket: WebSocket, payload: String) {
-                        for (event in GeminiTranscribeProtocol.parseServerEvents(payload)) {
-                            when (event) {
-                                GeminiServerEvent.SetupComplete -> {
-                                    val latency = (SystemClock.uptimeMillis() - startedMs).coerceAtLeast(1L)
-                                    finish(VoiceTestResult.Success(latency, normalizedModel), webSocket)
-                                    return
-                                }
-                                is GeminiServerEvent.ProtocolError -> {
-                                    val (err, msg) = GeminiTranscribeProtocol.mapProtocolError(event)
-                                    finish(VoiceTestResult.Error(err.code, msg), webSocket)
-                                    return
-                                }
-                                else -> Unit
+                    val wsListener = object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            if (!settled.get() && !webSocket.send(setupJson)) {
+                                finish(VoiceTestResult.Error(VoiceError.NETWORK.code, "Failed to send setup frame"), webSocket)
                             }
                         }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            handlePayload(webSocket, text)
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                            handlePayload(webSocket, bytes.utf8())
+                        }
+
+                        private fun handlePayload(webSocket: WebSocket, payload: String) {
+                            for (event in GeminiTranscribeProtocol.parseServerEvents(payload)) {
+                                when (event) {
+                                    GeminiServerEvent.SetupComplete -> {
+                                        val latency = now() - startedMs
+                                        finish(VoiceTestResult.Success(latency, normalizedModel), webSocket)
+                                        return
+                                    }
+                                    is GeminiServerEvent.ProtocolError -> {
+                                        val (err, msg) = GeminiTranscribeProtocol.mapProtocolError(event)
+                                        finish(VoiceTestResult.Error(err.code, msg), webSocket)
+                                        return
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+
+                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                            webSocket.close(1000, null)
+                            val (err, msg) = GeminiTranscribeProtocol.mapCloseCode(code, reason)
+                            finish(VoiceTestResult.Error(err.code, msg), webSocket)
+                        }
+
+                        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                            val (err, msg) = GeminiTranscribeProtocol.mapCloseCode(code, reason)
+                            finish(VoiceTestResult.Error(err.code, msg), webSocket)
+                        }
+
+                        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                            if (settled.get()) return
+                            val (err, msg) = response?.let { GeminiTranscribeProtocol.mapHttpFailure(it.code) }
+                                ?: GeminiTranscribeProtocol.mapTransportException(t)
+                            Log.w(TAG, "VOICE_TEST_FAILED code=${err.code} http=${response?.code} err=${t.javaClass.simpleName}")
+                            finish(VoiceTestResult.Error(err.code, msg), webSocket)
+                        }
                     }
 
-                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                        webSocket.close(1000, null)
-                        val (err, msg) = GeminiTranscribeProtocol.mapCloseCode(code, reason)
-                        finish(VoiceTestResult.Error(err.code, msg), webSocket)
-                    }
-
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        val (err, msg) = GeminiTranscribeProtocol.mapCloseCode(code, reason)
-                        finish(VoiceTestResult.Error(err.code, msg), webSocket)
-                    }
-
-                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        val (err, msg) = response?.let { GeminiTranscribeProtocol.mapHttpFailure(it.code) }
-                            ?: GeminiTranscribeProtocol.mapTransportException(t)
-                        Log.w(TAG, "VOICE_TEST_FAILED code=${err.code} http=${response?.code} err=${t.javaClass.simpleName}")
-                        finish(VoiceTestResult.Error(err.code, msg), webSocket)
+                    val ws = sockets.newWebSocket(request, wsListener)
+                    cont.invokeOnCancellation {
+                        if (settled.compareAndSet(false, true)) ws.cancel()
                     }
                 }
-
-                val ws = httpClient.newWebSocket(request, wsListener)
-                wsRef = ws
-                cont.invokeOnCancellation {
-                    timeoutHandler.removeCallbacks(timeoutTask)
-                    if (settled.compareAndSet(false, true)) {
-                        runCatching { ws.cancel() }
-                    }
-                }
-            }
+            } ?: VoiceTestResult.Error(VoiceError.NETWORK_TIMEOUT.code, VoiceError.NETWORK_TIMEOUT.userMessage)
         }
+    }
+}
 
-        private const val TEST_TIMEOUT_MS = 10_000L
+/** Accessed under the adapter lock. Only the recording thread can seal the audio stream. */
+internal class VoiceAudioPipe(private val send: (String) -> Boolean) {
+    private val opening = ArrayDeque<String>()
+    var ready = false
+        private set
+    var drained = false
+        private set
+    var ended = false
+        private set
+    var hasAudio = false
+        private set
+    var closed = false
+        private set
+
+    fun audio(frame: String): Boolean {
+        if (closed || drained) return false
+        hasAudio = true
+        if (ready) return send(frame)
+        opening.addLast(frame)
+        return true
+    }
+
+    fun setupComplete(): Boolean {
+        if (closed || ready) return false
+        ready = true
+        while (opening.isNotEmpty()) {
+            if (!send(opening.first())) return false
+            opening.removeFirst()
+        }
+        return endIfReady()
+    }
+
+    fun captureFinished(): Boolean {
+        if (closed || drained) return false
+        drained = true
+        return endIfReady()
+    }
+
+    private fun endIfReady(): Boolean {
+        if (!ready || !drained) return true
+        if (hasAudio && !send(GeminiTranscribeProtocol.AUDIO_STREAM_END_JSON)) return false
+        ended = true
+        return true
+    }
+
+    fun close() {
+        closed = true
+        opening.clear()
     }
 }
 
 private class GeminiTranscribeLiveAdapter(
     private val apiKey: String,
+    private val withheld: () -> Boolean,
     private val model: String,
     private val languageCodes: List<String>,
     private val listener: VoiceRecognizerListener,
@@ -205,27 +251,22 @@ private class GeminiTranscribeLiveAdapter(
 
     private val sendLock = Any()
     private val recordingActive = AtomicBoolean(false)
-    private val preSetupQueue = ArrayDeque<String>()
-
     private var webSocket: WebSocket? = null
-    private var captureThread: Thread? = null
-    private var setupComplete = false
-    private var stopping = false
-    private var closed = false
-    private var terminalDelivered = false
-    private var speechActive = false
-    private var hasUnfinalizedSpeech = false
-    private var sentAudioSinceLastFinal = false
-    private val flushTimeoutTask = AtomicReference<Runnable?>(null)
+    private val pipe = VoiceAudioPipe { frame -> checkNotNull(webSocket).send(frame) }
+    private var rollover = false
+    private var pendingSpeech = false
+    private var openedAt = 0L
+    private var setupMs = 0L
+    private var timer: Runnable? = null
 
     override fun startListening(words: List<String>) {
-        val cleanVocab = GeminiTranscribeProtocol.sanitizeVocabulary(words)
+        if (withheld() || words.isNotEmpty()) throw VoiceStartFailure(VoiceError.PRIVATE)
         val setupJson = GeminiTranscribeProtocol.buildSetupJson(
             model = model,
             languageCodes = languageCodes,
-            customVocabulary = cleanVocab,
+            customVocabulary = emptyList(),
         )
-        Log.i(TAG, "VOICE_WS_OPEN model=${GeminiTranscribeProtocol.normalizeModel(model)} vocab=${cleanVocab.size}")
+        Log.i(TAG, "VOICE_WS_OPEN vocab=${words.size}")
 
         val request = Request.Builder()
             .url(GeminiTranscribeProtocol.WEBSOCKET_URL)
@@ -235,7 +276,8 @@ private class GeminiTranscribeLiveAdapter(
         val wsListener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 val ok = synchronized(sendLock) {
-                    if (closed) false else webSocket.send(setupJson)
+                    if (pipe.closed) return
+                    webSocket.send(setupJson)
                 }
                 if (!ok) {
                     deliverError(VoiceError.NETWORK, "Failed to send voice setup")
@@ -243,15 +285,14 @@ private class GeminiTranscribeLiveAdapter(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                handleServerPayload(webSocket, text)
+                handleServerPayload(text)
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                handleServerPayload(webSocket, bytes.utf8())
+                handleServerPayload(bytes.utf8())
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                runCatching { webSocket.close(1000, null) }
                 handleSocketClose(code, reason)
             }
 
@@ -272,80 +313,33 @@ private class GeminiTranscribeLiveAdapter(
         }
 
         synchronized(sendLock) {
-            if (closed) return
+            if (pipe.closed) return
+            openedAt = SystemClock.elapsedRealtime()
             webSocket = httpClient.newWebSocket(request, wsListener)
+            armTimer(httpClient.connectTimeoutMillis.toLong()) {
+                deliverError(VoiceError.NETWORK_TIMEOUT, "Voice setup timed out")
+            }
+            recordingActive.set(true)
         }
         startAudioCapture()
     }
 
-    override fun stopListening() {
+    override fun stopListening() = synchronized(sendLock) {
         recordingActive.set(false)
-        var immediateFinal = false
-        var flushTimeoutMs = 0L
-        var wsToClose: WebSocket? = null
-
-        synchronized(sendLock) {
-            if (closed || terminalDelivered || stopping) return
-            stopping = true
-            val ws = webSocket
-            if (!setupComplete) {
-                if (preSetupQueue.isEmpty()) {
-                    // Nothing captured before user stopped; finish immediately without waiting on handshake.
-                    closed = true
-                    terminalDelivered = true
-                    wsToClose = ws
-                    immediateFinal = true
-                }
-                // Otherwise, wait for setupComplete to drain preSetupQueue + send audioStreamEnd.
-            } else if (!hasUnfinalizedSpeech && !speechActive && !sentAudioSinceLastFinal) {
-                closed = true
-                terminalDelivered = true
-                wsToClose = ws
-                immediateFinal = true
-            } else {
-                ws?.send(GeminiTranscribeProtocol.AUDIO_STREAM_END_JSON)
-                flushTimeoutMs = if (hasUnfinalizedSpeech || speechActive) {
-                    STOP_FLUSH_ACTIVE_SPEECH_MS
-                } else {
-                    STOP_FLUSH_IDLE_TRAIL_MS
-                }
-            }
-        }
-
-        wsToClose?.let { runCatching { it.close(1000, "done") } }
-        if (immediateFinal) {
-            mainHandler.post { listener.onFinal(null) }
-        } else if (flushTimeoutMs > 0L) {
-            armFlushTimeout(flushTimeoutMs)
-        }
     }
 
-    override fun cancel() {
-        val wsToClose: WebSocket?
-        synchronized(sendLock) {
-            closed = true
-            terminalDelivered = true
-            preSetupQueue.clear()
-            wsToClose = webSocket
-            webSocket = null
-        }
-        recordingActive.set(false)
-        clearFlushTimeout()
-        wsToClose?.let { runCatching { it.close(1000, "cancelled") } }
-    }
+    override fun cancel() = synchronized(sendLock) { closeLocked(success = false) }
 
-    override fun destroy() {
-        val wsToCancel: WebSocket?
-        synchronized(sendLock) {
-            closed = true
-            terminalDelivered = true
-            preSetupQueue.clear()
-            wsToCancel = webSocket
-            webSocket = null
-        }
+    override fun destroy() = cancel()
+
+    private fun closeLocked(success: Boolean) {
+        if (pipe.closed) return
+        pipe.close()
         recordingActive.set(false)
-        clearFlushTimeout()
-        wsToCancel?.let { runCatching { it.cancel() } }
+        clearTimer()
+        val ws = webSocket
+        webSocket = null
+        if (success) ws?.close(1000, "done") else ws?.cancel()
     }
 
     @SuppressLint("MissingPermission")
@@ -382,9 +376,9 @@ private class GeminiTranscribeLiveAdapter(
             return
         }
 
-        recordingActive.set(true)
         val thread = Thread({
             try {
+                if (!recordingActive.get()) return@Thread
                 recorder.startRecording()
                 if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                     Log.e(TAG, "VOICE_AUDIO_START_FAILED state=${recorder.recordingState}")
@@ -397,14 +391,11 @@ private class GeminiTranscribeLiveAdapter(
                 while (recordingActive.get()) {
                     val toRead = minOf(chunk.size - filled, READ_SLICE_BYTES)
                     val read = recorder.read(chunk, filled, toRead)
-                    if (read < 0) {
-                        if (recordingActive.get()) {
-                            Log.e(TAG, "VOICE_AUDIO_READ_ERROR code=$read")
-                            deliverError(VoiceError.AUDIO, VoiceError.AUDIO.userMessage)
-                        }
+                    if (read <= 0) {
+                        Log.e(TAG, "VOICE_AUDIO_READ_ERROR code=$read")
+                        deliverError(VoiceError.AUDIO, VoiceError.AUDIO.userMessage)
                         break
                     }
-                    if (read == 0) continue
                     filled += read
                     if (filled >= chunk.size) {
                         enqueueOrSendAudio(chunk, filled)
@@ -414,21 +405,19 @@ private class GeminiTranscribeLiveAdapter(
                 if (filled > 0) {
                     enqueueOrSendAudio(chunk, filled)
                 }
-            } catch (err: Throwable) {
-                if (recordingActive.get()) {
-                    Log.e(TAG, "VOICE_AUDIO_LOOP_ERR err=${err.javaClass.simpleName}")
-                    deliverError(VoiceError.AUDIO, VoiceError.AUDIO.userMessage)
-                }
+            } catch (err: RuntimeException) {
+                Log.e(TAG, "VOICE_AUDIO_LOOP_ERR err=${err.javaClass.simpleName}")
+                deliverError(VoiceError.AUDIO, VoiceError.AUDIO.userMessage)
             } finally {
-                runCatching {
-                    if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                        recorder.stop()
+                recorder.release()
+                synchronized(sendLock) {
+                    if (!pipe.closed) {
+                        if (!pipe.captureFinished()) sendFailed()
+                        else if (pipe.ended) waitForTail()
                     }
                 }
-                runCatching { recorder.release() }
             }
         }, "McPheeVoiceAudio")
-        captureThread = thread
         thread.start()
     }
 
@@ -436,231 +425,113 @@ private class GeminiTranscribeLiveAdapter(
         val b64 = Base64.encodeToString(pcm, 0, length, Base64.NO_WRAP)
         val frame = GeminiTranscribeProtocol.buildAudioChunkJson(b64)
         synchronized(sendLock) {
-            if (closed || stopping) return
-            if (!setupComplete) {
-                // Keep a short ring of opening audio while WebSocket setup completes (~200 ms).
-                if (preSetupQueue.size >= MAX_PRE_SETUP_CHUNKS) {
-                    preSetupQueue.removeFirst()
-                }
-                preSetupQueue.addLast(frame)
-            } else {
-                sentAudioSinceLastFinal = true
-                webSocket?.send(frame)
-            }
+            if (!pipe.closed && !pipe.audio(frame)) sendFailed()
         }
     }
 
-    private fun handleServerPayload(ws: WebSocket, payload: String) {
+    private fun sendFailed() = deliverError(VoiceError.NETWORK, "Voice stream write rejected")
+
+    private fun handleServerPayload(payload: String) {
         val events = GeminiTranscribeProtocol.parseServerEvents(payload)
-        if (events.isEmpty()) return
-
-        for (event in events) {
-            when (event) {
-                GeminiServerEvent.SetupComplete -> handleSetupComplete(ws)
-                GeminiServerEvent.ActivityStart -> {
-                    synchronized(sendLock) {
-                        if (closed || terminalDelivered) return
-                        speechActive = true
-                        hasUnfinalizedSpeech = true
+        synchronized(sendLock) {
+            for (event in events) {
+                if (pipe.closed) return
+                when (event) {
+                    GeminiServerEvent.SetupComplete -> {
+                        clearTimer()
+                        setupMs = SystemClock.elapsedRealtime() - openedAt
+                        if (!pipe.setupComplete()) return sendFailed()
+                        if (!pipe.ended) mainHandler.post { listener.onReadyForSpeech() }
                     }
-                    mainHandler.post { listener.onBeginningOfSpeech() }
-                }
-                is GeminiServerEvent.InterimTranscript -> {
-                    synchronized(sendLock) {
-                        if (closed || terminalDelivered) return
-                        hasUnfinalizedSpeech = true
+                    GeminiServerEvent.ActivityStart -> {
+                        pendingSpeech = true
+                        mainHandler.post { listener.onBeginningOfSpeech() }
                     }
-                    mainHandler.post { listener.onPartialText(event.text) }
-                }
-                is GeminiServerEvent.FinalTranscript -> handleFinalTranscript(ws, event.text)
-                GeminiServerEvent.TurnComplete -> handleTurnComplete(ws)
-                GeminiServerEvent.ActivityEnd -> {
-                    synchronized(sendLock) {
-                        if (closed || terminalDelivered) return
-                        speechActive = false
+                    is GeminiServerEvent.InterimTranscript -> {
+                        pendingSpeech = true
+                        mainHandler.post { listener.onPartialText(event.text) }
                     }
-                    mainHandler.post { listener.onEndOfSpeech() }
-                }
-                is GeminiServerEvent.GoAway -> handleServerEndOfSession(ws)
-                is GeminiServerEvent.ProtocolError -> {
-                    val (err, msg) = GeminiTranscribeProtocol.mapProtocolError(event)
-                    Log.w(TAG, "VOICE_PROTOCOL_ERROR code=${err.code} status=${event.status} grpc=${event.code}")
-                    deliverError(err, msg)
-                    return
-                }
-            }
-        }
-    }
-
-    private fun handleSetupComplete(ws: WebSocket) {
-        var shouldSendEnd = false
-        var immediateFinal = false
-        synchronized(sendLock) {
-            if (closed || terminalDelivered) return
-            setupComplete = true
-            while (preSetupQueue.isNotEmpty()) {
-                sentAudioSinceLastFinal = true
-                ws.send(preSetupQueue.removeFirst())
-            }
-            if (stopping) {
-                if (sentAudioSinceLastFinal) {
-                    ws.send(GeminiTranscribeProtocol.AUDIO_STREAM_END_JSON)
-                    shouldSendEnd = true
-                } else {
-                    closed = true
-                    terminalDelivered = true
-                    immediateFinal = true
+                    is GeminiServerEvent.FinalTranscript -> {
+                        pendingSpeech = false
+                        val heard = HeardSpeech(event.text, HeardWord.unknown(event.text), otherReadings = null)
+                        mainHandler.post { listener.onSegment(heard) }
+                    }
+                    GeminiServerEvent.TurnComplete -> Unit // An earlier turn may finish while the last audio is in flight.
+                    GeminiServerEvent.ActivityEnd -> mainHandler.post { listener.onEndOfSpeech() }
+                    is GeminiServerEvent.GoAway -> {
+                        if (!pipe.ready) return deliverError(VoiceError.SERVER, "Voice session expired during setup")
+                        rollover = true
+                        recordingActive.set(false)
+                    }
+                    is GeminiServerEvent.ProtocolError -> {
+                        val (err, msg) = GeminiTranscribeProtocol.mapProtocolError(event)
+                        return deliverError(err, msg)
+                    }
                 }
             }
-        }
-
-        if (immediateFinal) {
-            runCatching { ws.close(1000, "done") }
-            mainHandler.post { listener.onFinal(null) }
-        } else if (shouldSendEnd) {
-            armFlushTimeout(STOP_FLUSH_ACTIVE_SPEECH_MS)
-        } else {
-            mainHandler.post { listener.onReadyForSpeech() }
-        }
-    }
-
-    private fun handleFinalTranscript(ws: WebSocket, text: String) {
-        val heard = HeardSpeech(text, HeardWord.unknown(text), otherReadings = null)
-        val finishNow: Boolean
-        synchronized(sendLock) {
-            if (closed || terminalDelivered) return
-            hasUnfinalizedSpeech = false
-            sentAudioSinceLastFinal = false
-            finishNow = stopping
-            if (finishNow) {
-                closed = true
-                terminalDelivered = true
-            }
-        }
-        if (finishNow) {
-            clearFlushTimeout()
-            runCatching { ws.close(1000, "done") }
-            mainHandler.post { listener.onFinal(heard) }
-        } else {
-            mainHandler.post { listener.onSegment(heard) }
-        }
-    }
-
-    private fun handleTurnComplete(ws: WebSocket) {
-        val finishNow: Boolean
-        synchronized(sendLock) {
-            if (closed || terminalDelivered) return
-            hasUnfinalizedSpeech = false
-            finishNow = stopping
-            if (finishNow) {
-                closed = true
-                terminalDelivered = true
-            }
-        }
-        if (finishNow) {
-            clearFlushTimeout()
-            runCatching { ws.close(1000, "done") }
-            mainHandler.post { listener.onFinal(null) }
-        }
-    }
-
-    private fun handleServerEndOfSession(ws: WebSocket) {
-        val deliverEnd: Boolean
-        val deliverFinal: Boolean
-        synchronized(sendLock) {
-            if (closed || terminalDelivered) return
-            closed = true
-            terminalDelivered = true
-            deliverFinal = stopping
-            deliverEnd = !stopping
-        }
-        recordingActive.set(false)
-        clearFlushTimeout()
-        runCatching { ws.close(1000, "go_away") }
-        if (deliverFinal) {
-            mainHandler.post { listener.onFinal(null) }
-        } else if (deliverEnd) {
-            mainHandler.post { listener.onEndOfSegmentedSession() }
+            if (pipe.ended && events.isNotEmpty()) waitForTail()
         }
     }
 
     private fun handleSocketClose(code: Int, reason: String) {
-        val deliverFinal: Boolean
-        val deliverEnd: Boolean
-        val deliverErr: Pair<VoiceError, String>?
         synchronized(sendLock) {
-            if (closed || terminalDelivered) return
-            closed = true
-            terminalDelivered = true
-            if (code == 1000) {
-                deliverFinal = stopping
-                deliverEnd = !stopping
-                deliverErr = null
+            if (pipe.closed) return
+            if (code == 1000 && pipe.ended && !pendingSpeech && webSocket?.queueSize() == 0L) {
+                finishLocked()
             } else {
-                deliverFinal = false
-                deliverEnd = false
-                deliverErr = GeminiTranscribeProtocol.mapCloseCode(code, reason)
-            }
-        }
-        recordingActive.set(false)
-        clearFlushTimeout()
-        when {
-            deliverFinal -> mainHandler.post { listener.onFinal(null) }
-            deliverEnd -> mainHandler.post { listener.onEndOfSegmentedSession() }
-            deliverErr != null -> {
-                Log.w(TAG, "VOICE_WS_CLOSED code=$code mapped=${deliverErr.first.code}")
-                mainHandler.post { listener.onError(deliverErr.first, deliverErr.second) }
+                val (err, msg) = GeminiTranscribeProtocol.mapCloseCode(code, reason)
+                deliverError(err, msg)
             }
         }
     }
 
     private fun deliverError(error: VoiceError, userMessage: String) {
-        val wsToClose: WebSocket?
         synchronized(sendLock) {
-            if (terminalDelivered) return
-            closed = true
-            terminalDelivered = true
-            preSetupQueue.clear()
-            wsToClose = webSocket
-            webSocket = null
+            if (pipe.closed) return
+            closeLocked(success = false)
+            mainHandler.post { listener.onError(error, userMessage) }
         }
-        recordingActive.set(false)
-        clearFlushTimeout()
-        wsToClose?.let { runCatching { it.cancel() } }
-        mainHandler.post { listener.onError(error, userMessage) }
     }
 
-    private fun armFlushTimeout(delayMs: Long) {
-        val task = Runnable {
-            val wsToClose: WebSocket?
-            val shouldFinish: Boolean
-            synchronized(sendLock) {
-                shouldFinish = !terminalDelivered
-                if (shouldFinish) {
-                    closed = true
-                    terminalDelivered = true
-                }
-                wsToClose = webSocket
-                webSocket = null
-            }
-            if (shouldFinish) {
-                wsToClose?.let { runCatching { it.close(1000, "flush_timeout") } }
-                listener.onFinal(null)
-            }
+    private fun finishLocked() {
+        closeLocked(success = true)
+        mainHandler.post {
+            if (rollover) listener.onEndOfSegmentedSession() else listener.onFinal(null)
         }
-        flushTimeoutTask.getAndSet(task)?.let(mainHandler::removeCallbacks)
-        mainHandler.postDelayed(task, delayMs)
     }
 
-    private fun clearFlushTimeout() {
-        flushTimeoutTask.getAndSet(null)?.let(mainHandler::removeCallbacks)
+    // Silence need not produce a server event. Allow a setup round trip plus a frame
+    // after the latest event. Never count outstanding speech or queued bytes as silence.
+    private fun waitForTail() {
+        if (pipe.closed) return
+        if (!pipe.hasAudio) return finishLocked()
+        val delay = if (pendingSpeech) httpClient.writeTimeoutMillis.toLong()
+            else setupMs + GeminiTranscribeProtocol.CHUNK_DURATION_MS
+        armTimer(delay) {
+            if (pendingSpeech || checkNotNull(webSocket).queueSize() != 0L) {
+                deliverError(VoiceError.NETWORK_TIMEOUT, "Last audio not confirmed")
+            } else finishLocked()
+        }
+    }
+
+    private fun armTimer(delay: Long, expired: () -> Unit) {
+        clearTimer()
+        val task = object : Runnable {
+            override fun run() = synchronized(sendLock) {
+                if (timer === this && !pipe.closed) expired()
+            }
+        }
+        timer = task
+        mainHandler.postDelayed(task, delay)
+    }
+
+    private fun clearTimer() {
+        timer?.let(mainHandler::removeCallbacks)
+        timer = null
     }
 
     private companion object {
         const val TAG = "GeminiTranscribeLive"
         const val READ_SLICE_BYTES = GeminiTranscribeProtocol.CHUNK_BYTES / 2
-        const val MAX_PRE_SETUP_CHUNKS = 40
-        const val STOP_FLUSH_ACTIVE_SPEECH_MS = 2_000L
-        const val STOP_FLUSH_IDLE_TRAIL_MS = 450L
     }
 }

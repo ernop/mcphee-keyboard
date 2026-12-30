@@ -192,6 +192,8 @@ internal enum class VoiceError(
     CLIENT("VOICE_CLIENT", "Voice input canceled"),
     PERMISSION("VOICE_PERMISSION", "Mic permission needed"),
     API_KEY_MISSING("VOICE_API_KEY_MISSING", "Gemini API key needed for voice dictation"),
+    CONFIG("VOICE_CONFIG_UNREADABLE", "Voice settings unreadable"),
+    PRIVATE("VOICE_PRIVATE", "Voice unavailable in private field"),
     AUTH_FAILED("VOICE_AUTH_FAILED", "Gemini API key rejected"),
     NETWORK("VOICE_NETWORK", "Voice connection error"),
     NETWORK_TIMEOUT("VOICE_NETWORK_TIMEOUT", "Voice connection timed out"),
@@ -229,9 +231,10 @@ internal interface VoiceRecognizerListener {
     fun onError(error: VoiceError, detailMessage: String? = null)
 }
 
+internal class VoiceStartFailure(val error: VoiceError) : IllegalStateException(error.code)
+
 internal interface VoiceEngineFactory {
     fun hasRecordAudioPermission(): Boolean
-    fun hasApiKey(): Boolean = true
 
     /** Opens a recognizer adapter, or returns null when unavailable. */
     fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter?
@@ -266,17 +269,15 @@ class VoiceDictationController internal constructor(
     /**
      * [configProvider] supplies the active Gemini voice configuration; [isOrdinaryWord] as in
      * [VoiceTextFormatter.caseFirstWord]; [isContentWithheld]: the field in use now keeps its
-     * content out of storage; [dictationWords]: the user's words for a recognizer that opens now,
-     * after the dictation so far.
+     * content out of storage. Personal vocabulary is restricted to offline recognition.
      */
     constructor(
         context: Context,
         configProvider: () -> LlmConfig,
         isOrdinaryWord: (String) -> Boolean,
         isContentWithheld: () -> Boolean,
-        dictationWords: (String) -> DictationWords,
         callback: Callback,
-    ) : this(context, configProvider, isOrdinaryWord, isContentWithheld, dictationWords, callback, Handler(Looper.getMainLooper()))
+    ) : this(context, configProvider, isOrdinaryWord, isContentWithheld, callback, Handler(Looper.getMainLooper()))
 
     // A Handler removes only the callbacks it posted itself, so posting and removal share one.
     private constructor(
@@ -284,17 +285,16 @@ class VoiceDictationController internal constructor(
         configProvider: () -> LlmConfig,
         isOrdinaryWord: (String) -> Boolean,
         isContentWithheld: () -> Boolean,
-        dictationWords: (String) -> DictationWords,
         callback: Callback,
         handler: Handler,
     ) : this(
-        factory = GeminiTranscribeEngineFactory(context, configProvider, handler),
+        factory = GeminiTranscribeEngineFactory(context, configProvider, isContentWithheld, handler),
         callback = callback,
         scheduleDelay = { delayMs, r -> handler.postDelayed(r, delayMs) },
         cancelDelay = { r -> handler.removeCallbacks(r) },
         isOrdinaryWord = isOrdinaryWord,
         isContentWithheld = isContentWithheld,
-        dictationWords = dictationWords,
+        dictationWords = { DictationWords() },
     )
 
     interface Callback {
@@ -355,7 +355,6 @@ class VoiceDictationController internal constructor(
 
     /** That it did so in this session once. */
     private var withheldOnce: Boolean = false
-    private var stopTimeoutRunnable: Runnable? = null
     private var rearmRunnable: Runnable? = null
 
     val isListening: Boolean get() = sessionState != VoiceSessionState.IDLE
@@ -387,7 +386,6 @@ class VoiceDictationController internal constructor(
 
     fun hasRecordAudioPermission(): Boolean = factory.hasRecordAudioPermission()
 
-    fun hasApiKey(): Boolean = factory.hasApiKey()
 
     /** Starts a fresh persistent manual-stop dictation session. One set aside before any word gives way to it. */
     fun start(): Boolean {
@@ -464,7 +462,7 @@ class VoiceDictationController internal constructor(
                 insertGaveWay()
                 emitSnapshot()
             }
-            sessionState == VoiceSessionState.LISTENING && rec != null -> beginFinishing(rec, FinishIntent.PAUSE)
+            isCapturing && rec != null -> beginFinishing(rec, FinishIntent.PAUSE)
             else -> enterPaused()
         }
     }
@@ -488,7 +486,6 @@ class VoiceDictationController internal constructor(
         if (sessionState != VoiceSessionState.PAUSED && sessionState != VoiceSessionState.INTERRUPTED) {
             return false
         }
-        if (!hasRecordAudioPermission()) return fail("VOICE_PERMISSION", "Mic permission needed")
         errorCode = null
         errorMessage = null
         setAside = false
@@ -561,7 +558,7 @@ class VoiceDictationController internal constructor(
     /**
      * Finishes the session and commits the accumulated transcript.
      *
-     * - While capturing: asks Android to finalize any in-flight utterance (`stopListening()`), then
+     * - While capturing: asks the stream to finalize any in-flight utterance (`stopListening()`), then
      *   commits. A second tap while finalizing waits for the same last words.
      * - While finalizing for a pause: commits once the last words arrive, instead of pausing.
      * - Otherwise nothing is in flight, and it commits at once.
@@ -576,7 +573,7 @@ class VoiceDictationController internal constructor(
                 finishIntent = FinishIntent.COMMIT
                 emitSnapshot()
             }
-            isCapturing && sessionState != VoiceSessionState.REARMING && rec != null ->
+            isCapturing && rec != null ->
                 beginFinishing(rec, FinishIntent.COMMIT)
             else -> commitTranscript()
         }
@@ -589,14 +586,7 @@ class VoiceDictationController internal constructor(
         closeMicrophone()
         emitSnapshot()
         clearTimers()
-        val timeout = object : Runnable {
-            override fun run() {
-                // Each attempt owns its own timeout, so a stale one never ends a later attempt.
-                if (stopTimeoutRunnable === this) fail("VOICE_STOP_TIMEOUT", "Last words not recognized in time")
-            }
-        }
-        stopTimeoutRunnable = timeout
-        scheduleDelay(STOP_FINALIZATION_TIMEOUT_MS, timeout)
+        // The transport owns setup and tail completion. A second timer can expire before setup.
         runCatching { rec.stopListening() }.onFailure { err ->
             logError("VOICE_STOP_FAILED err=${err.javaClass.simpleName} intent=$intent")
             if (recognizer === rec) fail("VOICE_STOP_FAILED", "Voice stop failed")
@@ -702,27 +692,32 @@ class VoiceDictationController internal constructor(
             }
         }
 
-        if (!factory.hasApiKey()) {
-            return fail(VoiceError.API_KEY_MISSING.code, VoiceError.API_KEY_MISSING.userMessage)
-        }
-
-        val rec = runCatching { factory.create(listener) }.getOrElse { err ->
-            logError("VOICE_INIT_FAILED err=${err.javaClass.simpleName}")
-            return fail("VOICE_INIT_FAILED", "Voice engine failed to start")
-        } ?: return fail("VOICE_SERVICE_UNAVAILABLE", "Voice transcription service unavailable")
-
-        recognizer = rec
+        if (!factory.hasRecordAudioPermission()) return fail(VoiceError.PERMISSION.code, VoiceError.PERMISSION.userMessage)
+        // Without what was said into a field whose content is withheld.
+        val said = VoiceTextFormatter.joinSegments(segments).storable?.text.orEmpty()
+        val words = dictationWords(said)
         withheld = isContentWithheld()
         withheldOnce = withheldOnce || withheld
+        if (gen != recognizerGen) return false
+        val opened = runCatching { factory.create(listener) }
+        val problem = opened.exceptionOrNull()
+        if (problem is VoiceStartFailure) return fail(problem.error.code, problem.error.userMessage)
+        if (problem != null) {
+            logError("VOICE_INIT_FAILED err=${problem.javaClass.simpleName}")
+            return fail("VOICE_INIT_FAILED", "Voice engine failed to start")
+        }
+        val rec = opened.getOrNull() ?: return fail("VOICE_SERVICE_UNAVAILABLE", "Voice transcription service unavailable")
+
+        recognizer = rec
         timing = timing?.copy(engine = rec.engine)
         sessionState = if (isRearm) VoiceSessionState.REARMING else VoiceSessionState.STARTING
         emitSnapshot()
 
-        // Without what was said into a field whose content is withheld.
-        val said = VoiceTextFormatter.joinSegments(segments).storable?.text.orEmpty()
-        val words = dictationWords(said)
+        if (gen != recognizerGen || !isCapturing) return false
         listed = words.sources
         val started = runCatching { rec.startListening(words.list) }
+        val failure = started.exceptionOrNull()
+        if (failure is VoiceStartFailure) return fail(failure.error.code, failure.error.userMessage)
         started.exceptionOrNull()?.let { logError("VOICE_START_FAILED err=${it.javaClass.simpleName}") }
         // The recognizer may already have ended this pass from inside that call.
         if (gen != recognizerGen) return false
@@ -867,7 +862,7 @@ class VoiceDictationController internal constructor(
             }
         }
         rearmRunnable = task
-        scheduleDelay(REARM_DELAY_MS, task)
+        scheduleDelay(0L, task)
     }
 
     /** Recognition failed: words already said wait on the deck, and a session without any ends. */
@@ -901,8 +896,6 @@ class VoiceDictationController internal constructor(
     }
 
     private fun clearTimers() {
-        stopTimeoutRunnable?.let(cancelDelay)
-        stopTimeoutRunnable = null
         rearmRunnable?.let(cancelDelay)
         rearmRunnable = null
     }
@@ -956,7 +949,5 @@ class VoiceDictationController internal constructor(
     companion object {
         private const val TAG = "VoiceDictation"
         private const val TAIL_UNCONFIRMED = "VOICE_TAIL_UNCONFIRMED"
-        internal const val STOP_FINALIZATION_TIMEOUT_MS = 4_000L
-        internal const val REARM_DELAY_MS = 120L
     }
 }

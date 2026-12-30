@@ -199,11 +199,25 @@ class BackspaceScrubTest {
     }
 
     @Test
+    fun previewIsBoundToItsWindowAndExactSelection() {
+        val w = com.fuseki.mcpheekeyboard.mcphee.EditorWindow("one two", 0, 7, 4)
+        val scrub = BackspaceScrubSession.at(w)
+        assertTrue(scrub.matches(w, w))
+        scrub.markPreviewed(2)
+        val marked = w.copy(start = 0, end = 7)
+        assertTrue(scrub.matches(w, marked))
+        assertFalse(scrub.matches(w, marked.copy(text = "one SIX")))
+        assertFalse(scrub.matches(w, marked.copy(offset = 1)))
+        assertFalse(scrub.matches(w, w))
+        assertEquals(7 to 4, scrub.previewSelectionFor(0))
+    }
+
+    @Test
     fun serviceWiresScrubSelectionEchoesAndSessionCleanup() {
         assertTrue("activeBackspaceScrub != null && ownSelection" in ServiceSource.function("onUpdateSelection"))
         assertTrue("activeBackspaceScrub = null" in ServiceSource.function("endEditSession"))
         assertTrue("expectOwnSelection(selStart, selEnd)" in ServiceSource.function("onBackspaceScrubStep"))
-        assertTrue("handleWordDelete(WordDeleteMode.BEFORE_CURSOR, tapMetrics, scrubDeleteChars = deleteChars)" in ServiceSource.function("onBackspaceScrubCommit"))
-        assertTrue("restoreScrubSelection(ic, session)" in ServiceSource.function("onBackspaceScrubCancel"))
+        assertTrue("handleWordDelete(WordDeleteMode.BEFORE_CURSOR, tapMetrics, scrub = target)" in ServiceSource.function("onBackspaceScrubCommit"))
+        assertTrue("!scrubIsCurrent(target)" in ServiceSource.function("onBackspaceScrubCancel"))
     }
 }

@@ -878,45 +878,27 @@ pub extern "system" fn Java_com_fuseki_mcpheekeyboard_mcphee_McpheeNativeBridge_
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WordQuestionDto {
     word: String,
-    #[serde(default)]
     previous: String,
-    #[serde(default)]
     is_letter_here: bool,
-    #[serde(default)]
     presses: Vec<TapPress>,
-    #[serde(default = "default_true")]
     may_change: bool,
-    #[serde(default)]
     letters_follow: bool,
-    #[serde(default)]
     kept: bool,
-    #[serde(default)]
     automatic_capitals: bool,
-    #[serde(default = "default_true")]
     expands_shorthands: bool,
-    #[serde(default = "default_profile")]
     profile: String,
-    #[serde(default)]
-    forms_bundle: Option<PersonalStyleBundle>,
 }
 
-fn default_true() -> bool {
-    true
-}
-
-fn default_profile() -> String {
-    "standard".to_string()
+fn valid_presses(word: &str, presses: &[TapPress]) -> bool {
+    presses.is_empty() || word.chars().count() == presses.len()
 }
 
 impl WordQuestionDto {
     fn into_question(self, sug: &TapWordSuggester) -> WordQuestion {
-        let forms = match self.forms_bundle {
-            Some(bundle) => Arc::new(PersonalFormIndex::from_bundle(&bundle, &HashSet::new())),
-            None => sug.current_personal_form_index(),
-        };
+        let forms = sug.current_personal_form_index();
         WordQuestion {
             word: self.word,
             previous: self.previous,
@@ -933,53 +915,71 @@ impl WordQuestionDto {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "cmd", content = "args", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+enum TapCommand {
+    UpdateTouchCalibration { profile: TouchCalibrationProfile },
+    UpdateLayoutGeometry { geom_spec: KeyGeometrySpec, touch_profile: Option<TouchCalibrationProfile> },
+    UpdatePersonalModel { model_handle: i64 },
+    UpdateUserLists { custom_words: Vec<String>, ignored_words: Vec<String>, contact_names: Vec<String> },
+    UpdatePersonalFormIndex { bundle: PersonalStyleBundle },
+    Decide {
+        question: WordQuestionDto, seen_words: HashSet<String>, max_results: usize,
+        want_readings: bool, include_row: bool,
+    },
+    Read { question: WordQuestionDto, kept_words: Vec<String>, may_change_earlier: bool },
+    PredictNextWords { previous_word: String, max_results: usize },
+    SuggestCrossSpaceMerge { previous_word: String, current_word: String },
+    IsVerifiedWord { word: String },
+    IsVerifiedWordWithOverlay {
+        word: String, custom_words: Vec<String>, ignored_words: Vec<String>, contact_names: Vec<String>,
+    },
+    IsKnownWord { word: String },
+    IsCommonWord { lower: String },
+    DictionaryFormOf { lower: String },
+    IsUndecidedWord { raw_word: String, presses: Vec<TapPress>, letters_follow: bool, offered: Vec<String> },
+    IsInitial { question: WordQuestionDto },
+    OddsEstimates { word: String, text_before: String },
+    CalibratedKeyCenter { ch: char },
+    GoesOnFromWord { word: String, question: WordQuestionDto },
+    GeneralKnownStats {},
+}
+
 fn dispatch_tap_cmd(sug: &TapWordSuggester, req_json: &str) -> String {
-    let val: Value = match serde_json::from_str(req_json) {
+    use TapCommand::*;
+    let cmd = match serde_json::from_str::<TapCommand>(req_json) {
         Ok(v) => v,
-        Err(e) => return err_json(&format!("Invalid tap cmd JSON: {e}")),
+        // Deserializer errors can contain the field's text.
+        Err(_) => return err_json("INVALID_TAP_COMMAND"),
     };
-    let cmd = val.get("cmd").and_then(Value::as_str).unwrap_or("");
-    let args = val.get("args").unwrap_or(&Value::Null);
+    match &cmd {
+        Decide { question, .. } | Read { question, .. } | IsInitial { question }
+        | GoesOnFromWord { question, .. } if !valid_presses(&question.word, &question.presses) => {
+            return err_json("MISMATCHED_TAP_PRESSES");
+        }
+        IsUndecidedWord { raw_word, presses, .. } if !valid_presses(raw_word, presses) => {
+            return err_json("MISMATCHED_TAP_PRESSES");
+        }
+        _ => {}
+    }
     match cmd {
-        "updateTouchCalibration" => {
-            let profile: TouchCalibrationProfile = match args.get("profile") {
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(p) => p,
-                    Err(e) => return err_json(&format!("Invalid touch profile: {e}")),
-                },
-                None => TouchCalibrationProfile::default(),
-            };
+        UpdateTouchCalibration { profile } => {
             sug.update_touch_calibration(profile);
             ok_json(Value::Null)
         }
-        "updateLayoutGeometry" => {
-            let spec: KeyGeometrySpec = match args.get("geomSpec") {
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(s) => s,
-                    Err(e) => return err_json(&format!("Invalid geomSpec: {e}")),
-                },
-                None => return err_json("Missing geomSpec"),
-            };
-            let geom = match KeyGeometry::from_spec(spec) {
+        UpdateLayoutGeometry { geom_spec, touch_profile } => {
+            let geom = match KeyGeometry::from_spec(geom_spec) {
                 Ok(g) => Arc::new(g),
                 Err(e) => return err_json(&e),
             };
-            let profile: Option<TouchCalibrationProfile> = match args.get("touchProfile") {
-                None | Some(Value::Null) => None,
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(p) => Some(p),
-                    Err(e) => return err_json(&format!("Invalid touchProfile: {e}")),
-                },
-            };
-            sug.update_layout_geometry(geom, profile);
+            sug.update_layout_geometry(geom, touch_profile);
             ok_json(Value::Null)
         }
-        "updatePersonalModel" => {
-            let mh = args.get("modelHandle").and_then(Value::as_i64).unwrap_or(0);
-            let model = if mh <= 0 {
+        UpdatePersonalModel { model_handle } => {
+            let model = if model_handle == 0 {
                 Arc::new(PersonalTypingModel::empty())
             } else {
-                match get_handle(personal_registry(), "personal_model", mh) {
+                match get_handle(personal_registry(), "personal_model", model_handle) {
                     Ok(m) => m,
                     Err(e) => return err_json(&e),
                 }
@@ -987,207 +987,51 @@ fn dispatch_tap_cmd(sug: &TapWordSuggester, req_json: &str) -> String {
             sug.update_personal_model(model);
             ok_json(Value::Null)
         }
-        "updateUserLists" => {
-            let custom: Vec<String> = match args.get("customWords") {
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(x) => x,
-                    Err(e) => return err_json(&format!("Invalid customWords: {e}")),
-                },
-                None => Vec::new(),
-            };
-            let ignored: Vec<String> = match args.get("ignoredWords") {
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(x) => x,
-                    Err(e) => return err_json(&format!("Invalid ignoredWords: {e}")),
-                },
-                None => Vec::new(),
-            };
-            let contacts: Vec<String> = match args.get("contactNames") {
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(x) => x,
-                    Err(e) => return err_json(&format!("Invalid contactNames: {e}")),
-                },
-                None => Vec::new(),
-            };
-            sug.update_user_lists(&custom, &ignored, &contacts);
+        UpdateUserLists { custom_words, ignored_words, contact_names } => {
+            sug.update_user_lists(&custom_words, &ignored_words, &contact_names);
             ok_json(Value::Null)
         }
-        "updatePersonalFormIndex" => {
-            let bundle: PersonalStyleBundle = match args.get("bundle") {
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(b) => b,
-                    Err(e) => return err_json(&format!("Invalid bundle: {e}")),
-                },
-                None => PersonalStyleBundle::default(),
-            };
-            let idx = Arc::new(PersonalFormIndex::from_bundle(&bundle, &HashSet::new()));
-            sug.update_personal_form_index(idx);
+        UpdatePersonalFormIndex { bundle } => {
+            sug.update_personal_form_index(Arc::new(PersonalFormIndex::from_bundle(&bundle, &HashSet::new())));
             ok_json(Value::Null)
         }
-        "decide" => {
-            let q_dto: WordQuestionDto = match args.get("question") {
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(q) => q,
-                    Err(e) => return err_json(&format!("Invalid question: {e}")),
-                },
-                None => return err_json("Missing question"),
-            };
-            let seen: HashSet<String> = match args.get("seenWords") {
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(s) => s,
-                    Err(e) => return err_json(&format!("Invalid seenWords: {e}")),
-                },
-                None => HashSet::new(),
-            };
-            let max_results = args.get("maxResults").and_then(Value::as_u64).unwrap_or(4) as usize;
-            let want_readings = args
-                .get("wantReadings")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let include_row = args
-                .get("includeRow")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let question = q_dto.into_question(sug);
-            let decision = sug.decide(&question, &seen, max_results, include_row, want_readings);
+        Decide { question, seen_words, max_results, want_readings, include_row } => {
+            let decision = sug.decide(&question.into_question(sug), &seen_words, max_results, include_row, want_readings);
             match serde_json::to_value(&decision) {
                 Ok(v) => ok_json(v),
-                Err(e) => err_json(&format!("Serialize decision failed: {e}")),
+                Err(_) => err_json("INVALID_TAP_DECISION"),
             }
         }
-        "read" => {
-            let q_dto: WordQuestionDto = match args.get("question") {
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(q) => q,
-                    Err(e) => return err_json(&format!("Invalid question: {e}")),
-                },
-                None => return err_json("Missing question"),
-            };
-            let kept_list: Vec<String> = match args.get("keptWords") {
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(k) => k,
-                    Err(e) => return err_json(&format!("Invalid keptWords: {e}")),
-                },
-                None => Vec::new(),
-            };
-            let may_change_earlier = args
-                .get("mayChangeEarlier")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let question = q_dto.into_question(sug);
-            let kept = KeptWords::from_words(kept_list);
-            let res = sug.read(&question, &kept, may_change_earlier);
-            ok_json(json!(res))
+        Read { question, kept_words, may_change_earlier } => {
+            let kept = KeptWords::from_words(kept_words);
+            ok_json(json!(sug.read(&question.into_question(sug), &kept, may_change_earlier)))
         }
-        "predictNextWords" => {
-            let prev = args.get("previousWord").and_then(Value::as_str);
-            let max_results = args.get("maxResults").and_then(Value::as_u64).unwrap_or(3) as usize;
-            ok_json(json!(sug.predict_next_words(prev, max_results)))
+        PredictNextWords { previous_word, max_results } =>
+            ok_json(json!(sug.predict_next_words(Some(&previous_word), max_results))),
+        SuggestCrossSpaceMerge { previous_word, current_word } =>
+            ok_json(json!(sug.suggest_cross_space_merge(Some(&previous_word), Some(&current_word)))),
+        IsVerifiedWord { word } => ok_json(json!(sug.is_verified_word(&word))),
+        IsVerifiedWordWithOverlay { word, custom_words, ignored_words, contact_names } => {
+            let overlay = UserOverlay::new(&custom_words, &ignored_words, &contact_names);
+            ok_json(json!(sug.is_verified_word_with_overlay(&word, &overlay)))
         }
-        "suggestCrossSpaceMerge" => {
-            let prev = args.get("previousWord").and_then(Value::as_str);
-            let curr = args.get("currentWord").and_then(Value::as_str);
-            ok_json(json!(sug.suggest_cross_space_merge(prev, curr)))
-        }
-        "isVerifiedWord" => {
-            let w = args.get("word").and_then(Value::as_str).unwrap_or("");
-            if args.get("customWords").is_some()
-                || args.get("ignoredWords").is_some()
-                || args.get("contactNames").is_some()
-            {
-                let custom: Vec<String> = args
-                    .get("customWords")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or_default();
-                let ignored: Vec<String> = args
-                    .get("ignoredWords")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or_default();
-                let contacts: Vec<String> = args
-                    .get("contactNames")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or_default();
-                let overlay = UserOverlay::new(&custom, &ignored, &contacts);
-                ok_json(json!(sug.is_verified_word_with_overlay(w, &overlay)))
-            } else {
-                ok_json(json!(sug.is_verified_word(w)))
+        IsKnownWord { word } => ok_json(json!(sug.is_known_word(&word))),
+        IsCommonWord { lower } => ok_json(json!(sug.is_common_word(&lower))),
+        DictionaryFormOf { lower } => ok_json(json!(sug.dictionary_form_of(&lower))),
+        IsUndecidedWord { raw_word, presses, letters_follow, offered } =>
+            ok_json(json!(sug.is_undecided_word(&raw_word, &presses, letters_follow, &offered))),
+        IsInitial { question } => ok_json(json!(sug.is_initial(&question.into_question(sug)))),
+        OddsEstimates { word, text_before } => ok_json(json!(sug.odds_estimates(&word, &text_before))),
+        CalibratedKeyCenter { ch } => {
+            if !ch.is_ascii_lowercase() {
+                return err_json("INVALID_TAP_LETTER");
             }
-        }
-        "isKnownWord" => {
-            let w = args.get("word").and_then(Value::as_str).unwrap_or("");
-            ok_json(json!(sug.is_known_word(w)))
-        }
-        "isCommonWord" => {
-            let w = args.get("lower").and_then(Value::as_str).unwrap_or("");
-            ok_json(json!(sug.is_common_word(w)))
-        }
-        "dictionaryFormOf" => {
-            let w = args.get("lower").and_then(Value::as_str).unwrap_or("");
-            ok_json(json!(sug.dictionary_form_of(w)))
-        }
-        "isUndecidedWord" => {
-            let raw = args.get("rawWord").and_then(Value::as_str).unwrap_or("");
-            let presses: Vec<TapPress> = match args.get("presses") {
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(p) => p,
-                    Err(e) => return err_json(&format!("Invalid presses: {e}")),
-                },
-                None => Vec::new(),
-            };
-            let letters_follow = args
-                .get("lettersFollow")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let offered: Vec<String> = args
-                .get("offered")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default();
-            ok_json(json!(sug.is_undecided_word(
-                raw,
-                &presses,
-                letters_follow,
-                &offered
-            )))
-        }
-        "isInitial" => {
-            let q_dto: WordQuestionDto = match args.get("question") {
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(q) => q,
-                    Err(e) => return err_json(&format!("Invalid question: {e}")),
-                },
-                None => return err_json("Missing question"),
-            };
-            let question = q_dto.into_question(sug);
-            ok_json(json!(sug.is_initial(&question)))
-        }
-        "oddsEstimates" => {
-            let w = args.get("word").and_then(Value::as_str).unwrap_or("");
-            let before = args.get("textBefore").and_then(Value::as_str).unwrap_or("");
-            let est = sug.odds_estimates(w, before);
-            ok_json(json!(est))
-        }
-        "calibratedKeyCenter" => {
-            let ch = args
-                .get("ch")
-                .and_then(Value::as_str)
-                .and_then(|s| s.bytes().next())
-                .unwrap_or(b'a');
-            let pt = sug.calibrated_key_center(ch);
+            let pt = sug.calibrated_key_center(ch as u8);
             ok_json(json!({ "x": pt.x, "y": pt.y }))
         }
-        "goesOnFromWord" => {
-            let w = args.get("word").and_then(Value::as_str).unwrap_or("");
-            let q_dto: WordQuestionDto = match args.get("question") {
-                Some(v) => match serde_json::from_value(v.clone()) {
-                    Ok(q) => q,
-                    Err(e) => return err_json(&format!("Invalid question: {e}")),
-                },
-                None => return err_json("Missing question"),
-            };
-            let question = q_dto.into_question(sug);
-            ok_json(json!(sug.goes_on_from_word(w, &question)))
-        }
-        "generalKnownStats" => {
+        GoesOnFromWord { word, question } =>
+            ok_json(json!(sug.goes_on_from_word(&word, &question.into_question(sug)))),
+        GeneralKnownStats {} => {
             let known = sug.general_known_words();
             let unverified: Vec<&str> = known
                 .iter()
@@ -1199,7 +1043,6 @@ fn dispatch_tap_cmd(sug: &TapWordSuggester, req_json: &str) -> String {
                 "unverified": unverified,
             }))
         }
-        _ => err_json(&format!("Unknown tap command: {cmd}")),
     }
 }
 
@@ -1341,6 +1184,16 @@ fn dispatch_typing_util(req_json: &str) -> String {
                 .unwrap_or(4) as usize;
             ok_json(json!(build_alternatives(&cands, chosen, mode, max_alts)))
         }
+        "wordCharacters" => {
+            use mcphee_typing::tap_suggester::{is_word_char, joins_run_to_token, MAX_ACTIVE_WORD_CHARS};
+            // The Android editing surface indexes UTF-16 code units. Ship the BMP classes once.
+            let chars = (0..=u16::MAX).filter_map(|u| char::from_u32(u as u32));
+            ok_json(json!({
+                "letters": chars.clone().filter(|&c| is_word_char(c)).collect::<String>(),
+                "joins": chars.filter(|&c| joins_run_to_token(c)).collect::<String>(),
+                "maxActive": MAX_ACTIVE_WORD_CHARS,
+            }))
+        }
         "extractActiveWord" => {
             let before = args.get("before").and_then(Value::as_str).unwrap_or("");
             let after = args.get("after").and_then(Value::as_str).unwrap_or("");
@@ -1426,6 +1279,9 @@ fn dispatch_typing_util(req_json: &str) -> String {
                 },
                 None => Vec::new(),
             };
+            if !valid_presses(word, &presses) {
+                return err_json("MISMATCHED_TAP_PRESSES");
+            }
             let tl = TypedLetters::of(word, &presses, geom, letters_follow);
             let reads_result = args
                 .get("readsWord")
@@ -1681,6 +1537,27 @@ mod tests {
         remove_engine(eh);
         remove_handle(shared_registry(), sh);
         remove_hunspell(hh);
+    }
+
+    #[test]
+    fn typing_surface_has_one_character_contract() {
+        let response = dispatch_typing_util(r#"{"cmd":"wordCharacters","args":{}}"#);
+        let v: Value = serde_json::from_str(&response).unwrap();
+        assert!(v["result"]["letters"].as_str().unwrap().contains('’'));
+        assert!(v["result"]["joins"].as_str().unwrap().contains('²'));
+        for bad in [
+            r#"{"cmd":"updateUserLists","args":{"customWords":[]}}"#,
+            r#"{"cmd":"calibratedKeyCenter","args":{}}"#,
+            r#"{"cmd":"isKnownWord","args":{"word":"a","unexpected":true}}"#,
+            r#"{"cmd":"predictNextWords","args":{"previousWord":"a"}}"#,
+        ] {
+            assert!(serde_json::from_str::<TapCommand>(bad).is_err());
+        }
+        assert!(serde_json::from_str::<TapPress>(r#"{"ch":"t"}"#).is_err());
+        let presses = [TapPress::simple('z', None)];
+        assert!(!valid_presses("zz", &presses));
+        assert!(valid_presses("z", &presses));
+        assert!(serde_json::from_str::<WordQuestionDto>(r#"{"word":"z"}"#).is_err());
     }
 
     #[test]

@@ -89,6 +89,7 @@ class UndoWaypointHistoryTest {
 
         fun type(str: String, nowMs: Long = 1000L) {
             snapshotWaypoint(EditActivity.TYPING, nowMs = nowMs)
+            session.writesFor(ic)?.write(str, 1, false)
             text = text.replaceRange(lo, hi, str)
             start = lo + str.length
             end = start
@@ -105,12 +106,14 @@ class UndoWaypointHistoryTest {
                 val t = nowMs + i * 55L
                 if (start != end) {
                     snapshotWaypoint(EditActivity.BACKSPACE, force = true, reason = "delete_selection", nowMs = t)
+                    session.writesFor(ic)?.write("", 1, false)
                     text = text.removeRange(lo, hi)
                     start = lo
                     end = lo
                     session.noteActivity(EditActivity.IDLE, nowMs = t, mutated = true)
                 } else if (lo > 0) {
                     snapshotWaypoint(EditActivity.BACKSPACE, reason = "backspace", nowMs = t)
+                    session.writesFor(ic)?.delete(1, 0)
                     text = text.removeRange(lo - 1, lo)
                     start = lo - 1
                     end = start
@@ -124,6 +127,7 @@ class UndoWaypointHistoryTest {
                 val t = nowMs + i * 55L
                 if (hi < text.length) {
                     snapshotWaypoint(EditActivity.FORWARD_DELETE, reason = "forward_delete", nowMs = t)
+                    session.writesFor(ic)?.delete(0, 1)
                     text = text.removeRange(hi, hi + 1)
                     session.noteActivity(EditActivity.FORWARD_DELETE, nowMs = t, mutated = true)
                 }
@@ -279,6 +283,60 @@ class UndoWaypointHistoryTest {
         e.session.begin(sameField = false)
         assertFalse(e.session.hasUndo)
         assertEquals(0, e.session.depth)
+    }
+
+    @Test
+    fun externalChangesCannotBecomeTheAfterImageOfUndo() {
+        val e = FakeEditor("ab")
+        e.type("c")
+        e.text = "xyz"
+        assertEquals(EditOutcome.UNAVAILABLE, e.undo())
+        assertEquals("xyz", e.text)
+        assertFalse(e.session.hasUndo)
+        e.type("d")
+        assertEquals(EditOutcome.APPLIED, e.undo())
+        assertEquals("xyz", e.text)
+        assertFalse(e.session.hasUndo)
+    }
+
+    @Test
+    fun selectionOnRepeatedCheckpointAndComposingReplacementsArePreserved() {
+        val e = FakeEditor("abc")
+        e.postWaypoint("sentence")
+        e.start = 3
+        e.end = 1
+        e.type("z")
+        assertEquals(EditOutcome.APPLIED, e.undo())
+        assertEquals(3 to 1, e.start to e.end)
+        val w = ExpectedField("abc", 2, 1, 3)
+        w.write("x", 1, true)
+        w.write("xy", 1, true)
+        w.write("XYZ", 1, false)
+        assertTrue(w.matches("aXYZ", 2))
+        assertFalse(w.matches("aXYZ", 0))
+        w.composingRegion(6, 3)
+        w.select(2, 2)
+        w.write("z", 1, false)
+        assertTrue(w.matches("az", 2))
+    }
+
+    @Test
+    fun olderWaypointsSurviveRepeatedMidFieldEditsAndAStaleConnectionCannotWrite() {
+        val e = FakeEditor("head 🦋 tail")
+        val old = FakeEditor()
+        val states = mutableListOf<String>()
+        repeat(50) { i ->
+            states.add(e.text)
+            e.start = 5
+            e.end = 5
+            e.type("🌿", nowMs = 1_000L + i * EditSession.PAUSE_WAYPOINT_MS)
+            e.postWaypoint("pause")
+        }
+        assertNull(e.session.writesFor(old.ic))
+        for (prior in states.asReversed()) {
+            assertEquals(EditOutcome.APPLIED, e.undo())
+            assertEquals(prior, e.text)
+        }
     }
 
     @Test

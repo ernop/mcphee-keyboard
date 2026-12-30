@@ -288,8 +288,7 @@ internal sealed class PressOutcome {
  * What the followed press does when [end] happens with its finger over [keyUnderFinger] (`-1 to -1` when over
  * no key, null when the event did not carry the finger's position).
  *
- * Another finger landing ends every press as a lift would, so with two thumbs each key types in the order it
- * was touched. A press the system takes types nothing; it is reported when a lift would have typed.
+ * Rollover preserves typing order but cancels a destructive scrub. System cancellation never types.
  */
 internal fun PointerGestureState.outcomeAt(end: PressEnd, keyUnderFinger: Pair<Int, Int>?): PressOutcome {
     val released = when (this) {
@@ -311,7 +310,9 @@ internal fun PointerGestureState.outcomeAt(end: PressEnd, keyUnderFinger: Pair<I
         }
         is PointerGestureState.SpaceLocked -> PressOutcome.TypeKey
         is PointerGestureState.BackspaceSwipe -> if (didRepeat) PressOutcome.None else PressOutcome.TypeKey
-        is PointerGestureState.BackspaceScrub -> PressOutcome.CommitBackspaceScrub(track.currentStep)
+        is PointerGestureState.BackspaceScrub ->
+            if (end == PressEnd.LIFT && keyUnderFinger != null) PressOutcome.CommitBackspaceScrub(track.currentStep)
+            else PressOutcome.CancelBackspaceScrub
         is PointerGestureState.ArrowFlick -> if (didFlick || didRepeat) PressOutcome.None else PressOutcome.TypeKey
         is PointerGestureState.LongPressPopupActive -> PressOutcome.TypePopupCharacter(selection.selected)
         is PointerGestureState.SwipeActive -> PressOutcome.DecodeSwipe

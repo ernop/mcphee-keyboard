@@ -529,6 +529,7 @@ class KeyboardView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        if (gestureState is PointerGestureState.BackspaceScrub) clearTouchState()
         calculateKeyPositions()
     }
 
@@ -1495,7 +1496,10 @@ class KeyboardView @JvmOverloads constructor(
 
             MotionEvent.ACTION_MOVE -> {
                 val idx = event.findPointerIndex(activePointerId)
-                if (idx < 0) return true
+                if (idx < 0) {
+                    if (gestureState is PointerGestureState.BackspaceScrub) clearTouchState()
+                    return true
+                }
                 val x = event.getX(idx)
                 val y = event.getY(idx)
                 lastX = x
@@ -1971,6 +1975,9 @@ class KeyboardView @JvmOverloads constructor(
         val timeMs = event.eventTime
         val keyUnderFinger = if (x != null && y != null) findKeyAt(x, y) else null
         val rollover = end == PressEnd.OTHER_FINGER
+        if (st is PointerGestureState.BackspaceScrub && end == PressEnd.LIFT && x != null) {
+            st.track.moveBy(x - st.lastX)
+        }
         val outcome = st.outcomeAt(end, keyUnderFinger)
         val trace = if (outcome == PressOutcome.DecodeSwipe) takeSwipeTrace(st, x, y, timeMs) else null
         clearTouchState(cancelActiveScrub = false)

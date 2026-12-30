@@ -1,6 +1,16 @@
 package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.voice.GeminiServerEvent
+import com.fuseki.mcpheekeyboard.voice.GeminiTranscribeEngineFactory
+import com.fuseki.mcpheekeyboard.voice.VoiceTestResult
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.test.runTest
+import okhttp3.Request
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
 import com.fuseki.mcpheekeyboard.voice.GeminiTranscribeProtocol
 import com.fuseki.mcpheekeyboard.voice.VoiceError
 import kotlinx.serialization.json.Json
@@ -21,6 +31,44 @@ import java.nio.file.Path
  * primary-path Android engine wiring (no SpeechRecognizer leftovers, key strictly in header).
  */
 class VoiceRequestTest {
+    private class Socket : WebSocket, WebSocket.Factory {
+        lateinit var listener: WebSocketListener
+        var cancelled = 0
+        var closed = 0
+        override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+            this.listener = listener
+            return this
+        }
+        override fun cancel() { cancelled++ }
+        override fun close(code: Int, reason: String?): Boolean { closed++; return true }
+        override fun queueSize() = 0L
+        override fun request(): Request = error("unexpected request")
+        override fun send(text: String) = error("unexpected frame")
+        override fun send(bytes: ByteString) = error("unexpected bytes")
+    }
+
+    @Test
+    fun connectionCheckSettlesOnlyOnceOnTimeoutCancellationOrSetup() = runTest {
+        suspend fun handshake(s: Socket) = GeminiTranscribeEngineFactory.testConnection(
+            "synthetic", "test-model", emptyList(), s, 100, now = { 42L },
+        )
+        val timeout = Socket()
+        assertEquals(VoiceError.NETWORK_TIMEOUT.code, (handshake(timeout) as VoiceTestResult.Error).code)
+        val cancelled = Socket()
+        async(start = CoroutineStart.UNDISPATCHED) { handshake(cancelled) }.cancelAndJoin()
+        val ready = """{"setupComplete":{}}"""
+        for (s in listOf(timeout, cancelled)) {
+            s.listener.onMessage(s, ready)
+            assertEquals(1 to 0, s.cancelled to s.closed)
+        }
+        val ok = Socket()
+        val result = async(start = CoroutineStart.UNDISPATCHED) { handshake(ok) }
+        ok.listener.onMessage(ok, ready)
+        ok.listener.onMessage(ok, ready)
+        assertTrue(result.await() is VoiceTestResult.Success)
+        assertEquals(0 to 1, ok.cancelled to ok.closed)
+    }
+
 
     @Test
     fun setupFrameEncodesModelLanguagesAndCustomVocabulary() {
@@ -37,6 +85,7 @@ class VoiceRequestTest {
             setup.getValue("generationConfig").jsonObject.getValue("responseModalities").jsonArray.map { it.jsonPrimitive.content },
         )
         val transcribe = setup.getValue("inputAudioTranscription").jsonObject
+        assertEquals("VERBATIM", transcribe.getValue("mode").jsonPrimitive.content)
         assertEquals(listOf("en-US"), transcribe.getValue("languageCodes").jsonArray.map { it.jsonPrimitive.content })
         assertEquals(
             listOf("McPhee", "Cupertino", "Kitka", "Portner"),
@@ -66,6 +115,42 @@ class VoiceRequestTest {
         assertEquals(GeminiTranscribeProtocol.MAX_CUSTOM_VOCABULARY, sanitized.size)
         assertEquals("Term1", sanitized.first())
         assertEquals("Term1000", sanitized.last())
+    }
+
+    @Test
+    fun onlyDrainedCaptureCanSendEndEvenWhenStopOvertakesSetup() {
+        for (setupAt in listOf(0, 1, 2)) {
+            val sent = mutableListOf<String>()
+            val pipe = com.fuseki.mcpheekeyboard.voice.VoiceAudioPipe(sent::add)
+            if (setupAt == 0) assertTrue(pipe.setupComplete())
+            val frames = (0..60).map(Int::toString) + "last partial"
+            frames.forEach { assertTrue(pipe.audio(it)) }
+            if (setupAt == 1) assertTrue(pipe.setupComplete())
+            assertFalse(pipe.ended)
+            assertTrue(pipe.captureFinished())
+            if (setupAt == 2) assertTrue(pipe.setupComplete())
+            assertTrue(pipe.ended)
+            assertFalse(pipe.captureFinished())
+            assertFalse(pipe.audio("late"))
+            assertEquals(frames + GeminiTranscribeProtocol.AUDIO_STREAM_END_JSON, sent)
+        }
+    }
+
+    @Test
+    fun cancelledAndRejectedStreamsNeverReportAFlush() {
+        val cancelled = com.fuseki.mcpheekeyboard.voice.VoiceAudioPipe { error("sent after cancel") }
+        cancelled.audio("early")
+        cancelled.close()
+        assertFalse(cancelled.setupComplete())
+        assertFalse(cancelled.captureFinished())
+        for (reject in listOf("audio", GeminiTranscribeProtocol.AUDIO_STREAM_END_JSON)) {
+            val pipe = com.fuseki.mcpheekeyboard.voice.VoiceAudioPipe { it != reject }
+            pipe.audio("audio")
+            assertFalse(pipe.setupComplete() && pipe.captureFinished())
+            assertFalse(pipe.ended)
+        }
+        assertFalse(GeminiTranscribeProtocol.validHeader("line\nbreak"))
+        assertTrue(GeminiTranscribeProtocol.validHeader("fake-key"))
     }
 
     @Test
@@ -111,7 +196,9 @@ class VoiceRequestTest {
         )
         // Blank transcriptions and malformed frames produce no bogus events.
         assertEquals(emptyList<GeminiServerEvent>(), GeminiTranscribeProtocol.parseServerEvents("""{"serverContent":{"interimInputTranscription":{"text":"   "}}}"""))
-        assertEquals(emptyList<GeminiServerEvent>(), GeminiTranscribeProtocol.parseServerEvents("not json"))
+        for (bad in listOf("not json", """{"setupComplete":false}""", """{"serverContent":{"inputTranscription":{"text":[]}}}""")) {
+            assertTrue(GeminiTranscribeProtocol.parseServerEvents(bad).single() is GeminiServerEvent.ProtocolError)
+        }
     }
 
     @Test

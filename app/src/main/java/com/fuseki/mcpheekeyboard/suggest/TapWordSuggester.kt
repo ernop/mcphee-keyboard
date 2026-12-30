@@ -67,18 +67,18 @@ class TapWordSuggester private constructor(
      */
     internal class VerifiedWordCheck(
         internal val suggesterHandle: Long,
-        internal val customWords: List<String>?,
-        internal val ignoredWords: List<String>?,
-        internal val contactNames: List<String>?,
+        internal val customWords: List<String>,
+        internal val ignoredWords: List<String>,
+        internal val contactNames: List<String>,
     ) : (String) -> Boolean {
         override fun invoke(word: String): Boolean {
             val args = buildJsonObject {
                 put("word", JsonPrimitive(word))
-                if (customWords != null) put("customWords", JsonArray(customWords.map(::JsonPrimitive)))
-                if (ignoredWords != null) put("ignoredWords", JsonArray(ignoredWords.map(::JsonPrimitive)))
-                if (contactNames != null) put("contactNames", JsonArray(contactNames.map(::JsonPrimitive)))
+                put("customWords", JsonArray(customWords.map(::JsonPrimitive)))
+                put("ignoredWords", JsonArray(ignoredWords.map(::JsonPrimitive)))
+                put("contactNames", JsonArray(contactNames.map(::JsonPrimitive)))
             }
-            return McpheeNativeBridge.tapCommand(suggesterHandle, "isVerifiedWord", args)?.jsonPrimitive?.boolean ?: false
+            return McpheeNativeBridge.tapCommand(suggesterHandle, "isVerifiedWordWithOverlay", args)?.jsonPrimitive?.boolean ?: error("MCPHEE_TAP_BOOLEAN_NULL")
         }
     }
 
@@ -97,7 +97,7 @@ class TapWordSuggester private constructor(
 
     @Serializable
     private data class WordDecisionDto(
-        val candidates: List<TapSuggestion> = emptyList(),
+        val candidates: List<TapSuggestion>,
         val verdict: RuleVerdict? = null,
         val row: List<TapSuggestion>? = null,
         val readings: List<WordReadingDto>? = null,
@@ -121,32 +121,31 @@ class TapWordSuggester private constructor(
     @Volatile
     private var currentPersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
 
-    @Volatile
     private var lastSyncedForms: PersonalFormIndex? = null
 
-    private fun syncFormsIfChanged(forms: PersonalFormIndex) {
-        if (lastSyncedForms === forms) return
-        synchronized(stateLock) {
-            if (lastSyncedForms === forms) return
+    // Loading forms and asking the question must be atomic across the UI and suggestion worker.
+    private fun ask(question: WordQuestion, command: String, args: JsonObject) = synchronized(stateLock) {
+        if (lastSyncedForms !== question.forms) {
             McpheeNativeBridge.tapCommand(
                 nativeHandle,
                 "updatePersonalFormIndex",
                 buildJsonObject {
-                    put("bundle", McpheeNativeBridge.json.encodeToJsonElement(forms.toBundle()))
+                    put("bundle", McpheeNativeBridge.json.encodeToJsonElement(question.forms.toBundle()))
                 },
             )
-            lastSyncedForms = forms
+            lastSyncedForms = question.forms
         }
+        McpheeNativeBridge.tapCommand(nativeHandle, command, args)
     }
 
     fun updateTouchCalibration(profile: TouchCalibration.Profile) {
         synchronized(stateLock) {
-            currentTouchProfile = profile
             McpheeNativeBridge.tapCommand(
                 nativeHandle,
                 "updateTouchCalibration",
                 buildJsonObject { put("profile", profileToJson(profile)) },
             )
+            currentTouchProfile = profile
         }
     }
 
@@ -160,8 +159,6 @@ class TapWordSuggester private constructor(
                 geometry != currentLayoutGeometry -> TouchCalibration.EMPTY
                 else -> currentTouchProfile
             }
-            currentLayoutGeometry = geometry
-            currentTouchProfile = nextProfile
             McpheeNativeBridge.tapCommand(
                 nativeHandle,
                 "updateLayoutGeometry",
@@ -172,6 +169,8 @@ class TapWordSuggester private constructor(
                     }
                 },
             )
+            currentLayoutGeometry = geometry
+            currentTouchProfile = nextProfile
         }
     }
 
@@ -189,21 +188,21 @@ class TapWordSuggester private constructor(
 
     internal fun activeLayoutGeometryForTest(): KeyGeometry = currentLayoutGeometry
 
-    fun updatePersonalModel(model: PersonalTypingModel) {
-        if (model === currentPersonalModel) return
-        currentPersonalModel = model
+    fun updatePersonalModel(model: PersonalTypingModel) = synchronized(stateLock) {
+        if (model === currentPersonalModel) return@synchronized
         McpheeNativeBridge.tapCommand(
             nativeHandle,
             "updatePersonalModel",
             buildJsonObject { put("modelHandle", JsonPrimitive(model.nativeHandle)) },
         )
+        currentPersonalModel = model
     }
 
     fun updateUserLists(
         customWords: Collection<String>,
         ignoredWords: Collection<String>,
         contactNames: Collection<String> = emptyList(),
-    ) {
+    ) = synchronized(stateLock) {
         McpheeNativeBridge.tapCommand(
             nativeHandle,
             "updateUserLists",
@@ -213,6 +212,7 @@ class TapWordSuggester private constructor(
                 put("contactNames", JsonArray(contactNames.map(::JsonPrimitive)))
             },
         )
+        Unit
     }
 
     fun verifiedWordCheck(
@@ -231,21 +231,21 @@ class TapWordSuggester private constructor(
             nativeHandle,
             "isVerifiedWord",
             buildJsonObject { put("word", JsonPrimitive(rawWord)) },
-        )?.jsonPrimitive?.boolean ?: false
+        )?.jsonPrimitive?.boolean ?: error("MCPHEE_TAP_BOOLEAN_NULL")
 
     fun isKnownWord(rawWord: String): Boolean =
         McpheeNativeBridge.tapCommand(
             nativeHandle,
             "isKnownWord",
             buildJsonObject { put("word", JsonPrimitive(rawWord)) },
-        )?.jsonPrimitive?.boolean ?: false
+        )?.jsonPrimitive?.boolean ?: error("MCPHEE_TAP_BOOLEAN_NULL")
 
     fun isCommonWord(lower: String): Boolean =
         McpheeNativeBridge.tapCommand(
             nativeHandle,
             "isCommonWord",
             buildJsonObject { put("lower", JsonPrimitive(lower)) },
-        )?.jsonPrimitive?.boolean ?: false
+        )?.jsonPrimitive?.boolean ?: error("MCPHEE_TAP_BOOLEAN_NULL")
 
     fun dictionaryFormOf(lower: String): String? {
         val res = McpheeNativeBridge.tapCommand(
@@ -278,7 +278,7 @@ class TapWordSuggester private constructor(
                 put("previousWord", JsonPrimitive(previousWord))
                 put("maxResults", JsonPrimitive(maxResults))
             },
-        ) ?: return emptyList()
+        ) ?: error("MCPHEE_TAP_PREDICTIONS_NULL")
         return McpheeNativeBridge.json.decodeFromJsonElement(res)
     }
 
@@ -294,24 +294,23 @@ class TapWordSuggester private constructor(
             put("lettersFollow", JsonPrimitive(lettersFollow))
             put("offered", JsonArray(offered.map(::JsonPrimitive)))
         }
-        return McpheeNativeBridge.tapCommand(nativeHandle, "isUndecidedWord", args)?.jsonPrimitive?.boolean ?: false
+        return McpheeNativeBridge.tapCommand(nativeHandle, "isUndecidedWord", args)?.jsonPrimitive?.boolean ?: error("MCPHEE_TAP_BOOLEAN_NULL")
     }
 
     fun isInitial(question: WordQuestion): Boolean {
         if (question.word.length != 1) return false
-        syncFormsIfChanged(question.forms)
         val args = buildJsonObject {
-            put("question", questionToJson(question, includeFormsBundle = false))
+            put("question", questionToJson(question))
         }
-        return McpheeNativeBridge.tapCommand(nativeHandle, "isInitial", args)?.jsonPrimitive?.boolean ?: false
+        return ask(question, "isInitial", args)?.jsonPrimitive?.boolean ?: error("MCPHEE_TAP_BOOLEAN_NULL")
     }
 
     internal fun goesOnFromWord(word: String, question: WordQuestion): Boolean {
         val args = buildJsonObject {
             put("word", JsonPrimitive(word))
-            put("question", questionToJson(question, includeFormsBundle = false))
+            put("question", questionToJson(question))
         }
-        return McpheeNativeBridge.tapCommand(nativeHandle, "goesOnFromWord", args)?.jsonPrimitive?.boolean ?: false
+        return ask(question, "goesOnFromWord", args)?.jsonPrimitive?.boolean ?: error("MCPHEE_TAP_BOOLEAN_NULL")
     }
 
     internal fun oddsEstimates(word: String, textBefore: String): FloatArray {
@@ -322,25 +321,24 @@ class TapWordSuggester private constructor(
                 put("word", JsonPrimitive(word))
                 put("textBefore", JsonPrimitive(textBefore))
             },
-        ) ?: return FloatArray(7)
+        ) ?: error("MCPHEE_TAP_ODDS_NULL")
         return McpheeNativeBridge.json.decodeFromJsonElement<List<Float>>(res).toFloatArray()
     }
 
     internal fun generalKnownStatsForTest(): GeneralKnownStats {
         val res = McpheeNativeBridge.tapCommand(nativeHandle, "generalKnownStats")
-            ?: return GeneralKnownStats()
+            ?: error("MCPHEE_TAP_STATS_NULL")
         return McpheeNativeBridge.json.decodeFromJsonElement(res)
     }
 
     fun read(question: WordQuestion, kept: KeptWords, mayChangeEarlier: Boolean = true): String? {
         if (!question.mayChange || question.presses.isEmpty()) return null
-        syncFormsIfChanged(question.forms)
         val args = buildJsonObject {
-            put("question", questionToJson(question, includeFormsBundle = false))
+            put("question", questionToJson(question))
             put("keptWords", JsonArray(kept.words.map(::JsonPrimitive)))
             put("mayChangeEarlier", JsonPrimitive(mayChangeEarlier))
         }
-        val res = McpheeNativeBridge.tapCommand(nativeHandle, "read", args)
+        val res = ask(question, "read", args)
         return if (res == null || res is JsonNull) null else res.jsonPrimitive.content
     }
 
@@ -351,16 +349,15 @@ class TapWordSuggester private constructor(
         readings: MutableList<WordReading>? = null,
         includeRow: Boolean = false,
     ): WordDecision {
-        syncFormsIfChanged(question.forms)
         val seenList = seenWords.toList()
         val args = buildJsonObject {
-            put("question", questionToJson(question, includeFormsBundle = false))
+            put("question", questionToJson(question))
             put("seenWords", JsonArray(seenList.map(::JsonPrimitive)))
             put("maxResults", JsonPrimitive(maxResults))
             put("wantReadings", JsonPrimitive(readings != null))
             put("includeRow", JsonPrimitive(includeRow))
         }
-        val raw = McpheeNativeBridge.tapCommand(nativeHandle, "decide", args)
+        val raw = ask(question, "decide", args)
             ?: throw IllegalStateException("MCPHEE_TAP_DECIDE_NULL")
         val dto = McpheeNativeBridge.json.decodeFromJsonElement<WordDecisionDto>(raw)
         if (readings != null && dto.readings != null) {
@@ -378,13 +375,13 @@ class TapWordSuggester private constructor(
         ) {
             eagerRow ?: run {
                 val rowArgs = buildJsonObject {
-                    put("question", questionToJson(question, includeFormsBundle = true))
+                    put("question", questionToJson(question))
                     put("seenWords", JsonArray(seenList.map(::JsonPrimitive)))
                     put("maxResults", JsonPrimitive(maxResults))
                     put("wantReadings", JsonPrimitive(false))
                     put("includeRow", JsonPrimitive(true))
                 }
-                val rowRaw = McpheeNativeBridge.tapCommand(nativeHandle, "decide", rowArgs)
+                val rowRaw = ask(question, "decide", rowArgs)
                     ?: throw IllegalStateException("MCPHEE_TAP_ROW_NULL")
                 val rowDto = McpheeNativeBridge.json.decodeFromJsonElement<WordDecisionDto>(rowRaw)
                 rowDto.row ?: throw IllegalStateException("MCPHEE_TAP_ROW_NULL")
@@ -398,10 +395,12 @@ class TapWordSuggester private constructor(
 
     companion object {
         const val ROW_WORDS = 4
-        const val MAX_ACTIVE_WORD_CHARS = 24
+        private val characters by lazy { checkNotNull(McpheeNativeBridge.typingUtil("wordCharacters")).jsonObject }
+        private val wordChars by lazy { characters.getValue("letters").jsonPrimitive.content.toSet() }
+        private val joiningChars by lazy { characters.getValue("joins").jsonPrimitive.content.toSet() }
+        val MAX_ACTIVE_WORD_CHARS: Int get() = characters.getValue("maxActive").jsonPrimitive.int
 
-        internal fun isWordChar(ch: Char): Boolean =
-            (ch in 'a'..'z') || (ch in 'A'..'Z') || ch == '\'' || ch == '\u2019'
+        internal fun isWordChar(ch: Char): Boolean = ch in wordChars
 
         fun wordRunStart(text: CharSequence): Int {
             var start = text.length
@@ -410,7 +409,7 @@ class TapWordSuggester private constructor(
         }
 
         fun joinsRunToToken(ch: Char): Boolean =
-            ch.isDigit() || ch == '_' || (ch.isLetter() && Character.UnicodeScript.of(ch.code) == Character.UnicodeScript.LATIN)
+            ch in joiningChars
 
         fun continuesWord(ch: Char): Boolean = isWordChar(ch) || joinsRunToToken(ch)
 
@@ -447,7 +446,7 @@ class TapWordSuggester private constructor(
             val res = McpheeNativeBridge.typingUtil(
                 "extractContextWords",
                 buildJsonObject { put("text", JsonPrimitive(textBeforeActiveWord)) },
-            ) ?: return emptySet()
+            ) ?: error("MCPHEE_TAP_CONTEXT_NULL")
             return McpheeNativeBridge.json.decodeFromJsonElement<List<String>>(res).toCollection(LinkedHashSet())
         }
 
@@ -458,7 +457,7 @@ class TapWordSuggester private constructor(
                     put("a", JsonPrimitive(a))
                     put("b", JsonPrimitive(b))
                 },
-            ) ?: return 3
+            ) ?: error("MCPHEE_TAP_DISTANCE_NULL")
             return res.jsonPrimitive.int
         }
 
@@ -527,7 +526,7 @@ class TapWordSuggester private constructor(
             },
         )
 
-        private fun questionToJson(question: WordQuestion, includeFormsBundle: Boolean): JsonObject = buildJsonObject {
+        private fun questionToJson(question: WordQuestion): JsonObject = buildJsonObject {
             put("word", JsonPrimitive(question.word))
             put("previous", JsonPrimitive(question.previous))
             put("isLetterHere", JsonPrimitive(question.isLetterHere))
@@ -538,9 +537,6 @@ class TapWordSuggester private constructor(
             put("automaticCapitals", JsonPrimitive(question.automaticCapitals))
             put("expandsShorthands", JsonPrimitive(question.expandsShorthands))
             put("profile", JsonPrimitive(question.profile))
-            if (includeFormsBundle) {
-                put("formsBundle", McpheeNativeBridge.json.encodeToJsonElement(question.forms.toBundle()))
-            }
         }
 
         private fun profileToJson(profile: TouchCalibration.Profile): JsonObject = buildJsonObject {

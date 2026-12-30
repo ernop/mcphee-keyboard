@@ -142,8 +142,6 @@ import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaView
 import com.fuseki.mcpheekeyboard.ui.VoiceDeckMode
 import com.fuseki.mcpheekeyboard.ui.VoiceDeckPlanner
-import com.fuseki.mcpheekeyboard.voice.DictationWordPicker
-import com.fuseki.mcpheekeyboard.voice.DictationWords
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftOrigin
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftStore
@@ -404,19 +402,25 @@ class KeyboardService :
     private val editSession = EditSession { currentInputConnection }
 
     private fun setUndoRecord(record: TextEditPlanner.UndoRecord?, operationId: String?) {
+        record?.let {
+            noticePrivateText(it.textBefore)
+            noticePrivateText(it.expectedAfterText)
+        }
         val hadUndo = editSession.hasUndo
-        editSession.remember(record, operationId, isSensitiveFieldSession(), nowMs = SystemClock.uptimeMillis())
+        editSession.remember(record, operationId, isContentWithheld(), nowMs = SystemClock.uptimeMillis())
         if (hadUndo != editSession.hasUndo) renderUtilityBar()
     }
 
     /** A return from Writer can be undone whatever its outcome, but only a proven one takes the place of a Clear's Undo. */
     private fun rememberWriterReturn(result: RewriteResult) {
         val record = result.undo ?: return
+        noticePrivateText(record.textBefore)
+        noticePrivateText(record.expectedAfterText)
         val hadUndo = editSession.hasUndo
         editSession.remember(
             record,
             null,
-            isSensitiveFieldSession(),
+            isContentWithheld(),
             proven = result.outcome == Rewrite.APPLIED,
             nowMs = SystemClock.uptimeMillis(),
         )
@@ -431,9 +435,11 @@ class KeyboardService :
         reason: String = "",
         nowMs: Long = SystemClock.uptimeMillis(),
     ) {
-        if (currentFieldIsPassword || isSensitiveFieldSession()) return
+        if (currentFieldIsPassword || isContentWithheld()) return
         if (!force && !editSession.shouldSnapshotBefore(nextActivity, hasSelection, nowMs)) return
         val snap = InputBufferBorder(ic, currentPackageName).snapshot() ?: return
+        noticePrivateText(snap.text)
+        if (isContentWithheld()) return
         val hadUndo = editSession.hasUndo
         editSession.recordWaypoint(
             text = snap.text,
@@ -454,11 +460,13 @@ class KeyboardService :
         nextActivity: EditActivity,
         nowMs: Long = SystemClock.uptimeMillis(),
     ) {
-        if (currentFieldIsPassword || isSensitiveFieldSession()) return
+        if (currentFieldIsPassword || isContentWithheld()) return
         if (!editSession.shouldSnapshotBefore(nextActivity, hasSelection = false, nowMs)) return
         val snap = InputBufferBorder(ic, currentPackageName).snapshot() ?: return
         if (nextActivity == EditActivity.BACKSPACE && snap.offset == 0 && snap.low == 0 && snap.high == 0) return
         if (nextActivity == EditActivity.FORWARD_DELETE && snap.low == snap.high && snap.high >= snap.text.length) return
+        noticePrivateText(snap.text)
+        if (isContentWithheld()) return
         val hadUndo = editSession.hasUndo
         editSession.recordWaypoint(
             text = snap.text,
@@ -479,8 +487,10 @@ class KeyboardService :
         reason: String,
         nowMs: Long = SystemClock.uptimeMillis(),
     ) {
-        if (currentFieldIsPassword || isSensitiveFieldSession()) return
+        if (currentFieldIsPassword || isContentWithheld()) return
         val snap = InputBufferBorder(ic, currentPackageName).snapshot() ?: return
+        noticePrivateText(snap.text)
+        if (isContentWithheld()) return
         val hadUndo = editSession.hasUndo
         editSession.recordWaypoint(
             text = snap.text,
@@ -608,7 +618,8 @@ class KeyboardService :
     /** The selections the keyboard's own moves and replacements will report; their echoes skip analysis. */
     private val ownSelections = OwnSelections()
     /** Active horizontal Backspace scrub session while the finger holds the ruler track. */
-    private var activeBackspaceScrub: BackspaceScrubSession? = null
+    private data class ScrubTarget(val ic: InputConnection, val original: EditorWindow, val session: BackspaceScrubSession)
+    private var activeBackspaceScrub: ScrubTarget? = null
     private data class TelemetryConfigSnapshot(
         val qwertyDesign: PrefsStore.QwertyDesign,
         val heightPreset: PrefsStore.HeightPreset,
@@ -702,8 +713,7 @@ class KeyboardService :
             context = this,
             configProvider = ::voiceLlmConfig,
             isOrdinaryWord = ::isOrdinaryDictatedWord,
-            isContentWithheld = ::isContentWithheld,
-            dictationWords = ::dictationWords,
+            isContentWithheld = ::voiceContentWithheld,
             callback = object : VoiceDictationController.Callback {
                 override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
                     voiceSession = snapshot
@@ -730,7 +740,7 @@ class KeyboardService :
                     recordUiTelemetry("voice_dictation", "error", outcome = "error", errorCode = errorCode)
                     if (errorCode == "VOICE_PERMISSION") {
                         launchMicPermissionRequest()
-                    } else if (errorCode == "VOICE_API_KEY_MISSING") {
+                    } else if (errorCode == "VOICE_API_KEY_MISSING" || errorCode == "VOICE_CONFIG_UNREADABLE") {
                         launchVoiceSettings()
                     }
                     // An open deck states the error itself, for as long as it lasts.
@@ -882,7 +892,7 @@ class KeyboardService :
     override fun getCurrentInputConnection(): InputConnection? {
         val host = super.getCurrentInputConnection() ?: return null
         return meteredConnection?.takeIf { it.host === host }
-            ?: MeteredInputConnection(host, editMeter, fieldEdits).also { meteredConnection = it }
+            ?: MeteredInputConnection(host, editMeter, fieldEdits).also { it.undoSession = editSession; meteredConnection = it }
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -1277,6 +1287,7 @@ class KeyboardService :
     }
 
     override fun onFinishInput() {
+        onBackspaceScrubCancel()
         composingWord.resetLocalOnly()
         heldEnter = null
         endEditSession()
@@ -1284,6 +1295,7 @@ class KeyboardService :
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        onBackspaceScrubCancel()
         composingWord.finish(currentInputConnection)
         heldEnter = null
         forgetLastWord()
@@ -2324,100 +2336,60 @@ class KeyboardService :
         setAsideVoiceDictation()
         val ic = currentInputConnection ?: return 0
         if (!composingWord.finish(ic)) ic.finishComposingText()
-        val session = buildBackspaceScrubSession(ic)
-        activeBackspaceScrub = session
+        if (isContentWithheld()) return 0
+        val w = InputBufferBorder(ic, currentPackageName).snapshot() ?: return 0
+        noticePrivateText(w.text)
+        if (isContentWithheld() || w.offset != 0 || TextEditPlanner.isHostGhostPlaceholder(w.text, currentPackageName)) return 0
+        val session = BackspaceScrubSession.at(w)
+        activeBackspaceScrub = ScrubTarget(ic, w, session)
         return session.maxStep
     }
 
+    private fun scrubIsCurrent(target: ScrubTarget): Boolean =
+        currentInputConnection === target.ic && !isContentWithheld() &&
+            target.session.matches(target.original, InputBufferBorder(target.ic, currentPackageName).snapshot())
+
     override fun onBackspaceScrubStep(step: Int) {
-        val session = activeBackspaceScrub ?: return
-        val ic = currentInputConnection ?: return
-        session.previewSelectionFor(step)?.let { (selStart, selEnd) ->
-            if (ic.setSelection(selStart, selEnd)) expectOwnSelection(selStart, selEnd)
+        val target = activeBackspaceScrub ?: return
+        if (!scrubIsCurrent(target)) {
+            activeBackspaceScrub = null
+            showTransientNotice("Delete skipped · field changed")
+            return
         }
-        session.markPreviewed(step)
+        val (selStart, selEnd) = checkNotNull(target.session.previewSelectionFor(step))
+        if (!target.ic.setSelection(selStart, selEnd)) {
+            onBackspaceScrubCancel()
+            showTransientNotice("Selection unavailable")
+            return
+        }
+        expectOwnSelection(selStart, selEnd)
+        target.session.markPreviewed(step)
+        hasSelection = selStart != selEnd
     }
 
     override fun onBackspaceScrubCommit(step: Int, tapMetrics: KeyboardView.KeyTapMetrics?) {
-        val session = activeBackspaceScrub
+        if (step == 0) return onBackspaceScrubCancel()
+        if (activeBackspaceScrub?.session?.previewedStep != step) onBackspaceScrubStep(step)
+        val target = activeBackspaceScrub ?: return
         activeBackspaceScrub = null
-        val ic = currentInputConnection ?: return
-        val deleteChars = session?.deleteCharsAt(step) ?: 0
-        if (step <= 0 || deleteChars <= 0) {
-            if (session != null) restoreScrubSelection(ic, session)
+        if (!scrubIsCurrent(target)) {
+            showTransientNotice("Delete skipped · field changed")
             return
         }
-        if (session != null && session.canPreviewSelection && session.previewedStep != step) {
-            session.previewSelectionFor(step)?.let { (selStart, selEnd) ->
-                if (ic.setSelection(selStart, selEnd)) expectOwnSelection(selStart, selEnd)
-            }
-        }
-        handleWordDelete(WordDeleteMode.BEFORE_CURSOR, tapMetrics, scrubDeleteChars = deleteChars)
+        handleWordDelete(WordDeleteMode.BEFORE_CURSOR, tapMetrics, scrub = target)
     }
 
     override fun onBackspaceScrubCancel() {
-        val session = activeBackspaceScrub ?: return
+        val target = activeBackspaceScrub ?: return
         activeBackspaceScrub = null
-        val ic = currentInputConnection ?: return
-        restoreScrubSelection(ic, session)
-    }
-
-    private fun restoreScrubSelection(ic: InputConnection, session: BackspaceScrubSession) {
-        if (session.canPreviewSelection && session.previewedStep != 0) {
-            if (ic.setSelection(session.origStart, session.origEnd)) {
-                expectOwnSelection(session.origStart, session.origEnd)
-            }
+        if (target.session.previewedStep == 0 || !scrubIsCurrent(target)) return
+        val session = target.session
+        if (target.ic.setSelection(session.origStart, session.origEnd)) {
+            expectOwnSelection(session.origStart, session.origEnd)
             hasSelection = session.origStart != session.origEnd
+        } else {
+            showTransientNotice("Selection not restored")
         }
-    }
-
-    private fun buildBackspaceScrubSession(ic: InputConnection): BackspaceScrubSession {
-        val extracted = readExtractedText(ic)
-        val extractedText = extracted?.text?.toString()
-        if (extracted != null && extractedText != null) {
-            val selStart = extracted.selectionStart.coerceIn(0, extractedText.length)
-            val selEnd = extracted.selectionEnd.coerceIn(0, extractedText.length)
-            val lo = minOf(selStart, selEnd)
-            val hi = maxOf(selStart, selEnd)
-            return BackspaceScrubSession.create(
-                beforeSelection = extractedText.substring(0, lo),
-                selectedChars = hi - lo,
-                origStart = extracted.startOffset + selStart,
-                origEnd = extracted.startOffset + selEnd,
-                anchorEnd = extracted.startOffset + hi,
-            )
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val st = runCatching { ic.getSurroundingText(SCRUB_SURROUNDING_CHARS, 0, 0) }.getOrNull()
-            if (st != null) {
-                val text = st.text.toString()
-                val selStart = st.selectionStart.coerceIn(0, text.length)
-                val selEnd = st.selectionEnd.coerceIn(0, text.length)
-                val lo = minOf(selStart, selEnd)
-                val hi = maxOf(selStart, selEnd)
-                val isGhost = TextEditPlanner.isHostGhostPlaceholder(text, currentPackageName)
-                val before = if (isGhost) "" else InputBufferBorder.scrub(text.substring(0, lo), currentPackageName)
-                val hasOffsets = st.offset >= 0 && st.selectionStart >= 0 && st.selectionEnd >= 0
-                return BackspaceScrubSession.create(
-                    beforeSelection = before,
-                    selectedChars = if (isGhost) 0 else (hi - lo),
-                    origStart = if (hasOffsets) st.offset + selStart else -1,
-                    origEnd = if (hasOffsets) st.offset + selEnd else -1,
-                    anchorEnd = if (hasOffsets) st.offset + hi else -1,
-                )
-            }
-        }
-        val selectedLen = runCatching { ic.getSelectedText(0)?.length }.getOrNull() ?: 0
-        val rawBefore = runCatching { ic.getTextBeforeCursor(SCRUB_SURROUNDING_CHARS, 0)?.toString() }.getOrNull().orEmpty()
-        val before = InputBufferBorder.scrub(rawBefore, currentPackageName)
-        val hasCachedOffsets = lastSelectionStart >= 0 && lastSelectionEnd >= 0
-        return BackspaceScrubSession.create(
-            beforeSelection = before,
-            selectedChars = selectedLen,
-            origStart = if (hasCachedOffsets) lastSelectionStart else -1,
-            origEnd = if (hasCachedOffsets) lastSelectionEnd else -1,
-            anchorEnd = if (hasCachedOffsets) maxOf(lastSelectionStart, lastSelectionEnd) else -1,
-        )
     }
 
     /** A press that typed nothing changes no text; it is only recorded. */
@@ -4040,7 +4012,7 @@ class KeyboardService :
 
     /** What this field may show of the dictation: in a private field, nothing. */
     private fun shownVoiceSession(): VoiceSessionSnapshot =
-        if (isSensitiveFieldSession()) VoiceSessionSnapshot() else voiceSession
+        if (isContentWithheld()) VoiceSessionSnapshot() else voiceSession
 
     private fun voiceDeckMode(): VoiceDeckMode =
         VoiceDeckPlanner.mode(shownVoiceSession(), prefsStore.showSuggestionRow)
@@ -4049,15 +4021,12 @@ class KeyboardService :
     private fun isOrdinaryDictatedWord(word: String): Boolean =
         SharedHunspellCache.loaded?.let { VoiceTextFormatter.isOrdinaryWord(word, it.dict2026) } == true
 
-    /**
-     * The user's unusual words for a recognizer that opens now, after the words [said] so far. A field whose content is
-     * withheld gives none of its text. Until the word list has loaded there is no telling which words are unusual.
-     */
-    private fun dictationWords(said: String): DictationWords {
-        val suggester = SwipeEngineHolder.suggesterOrNull() ?: return DictationWords()
-        val field = if (isContentWithheld()) null else currentInputConnection?.let(::readVoiceTargetSnapshot)
-        return DictationWordPicker(suggester::isCommonWord, suggester::dictionaryFormOf, latestPersonalKnowledge, latestPersonalModel)
-            .pick(said, textBefore = field?.textToCursor.orEmpty(), textAfter = field?.textFromCursor.orEmpty())
+    /** Each pass can begin in a field changed by the host since the previous one. */
+    private fun voiceContentWithheld(): Boolean {
+        if (isContentWithheld()) return true
+        val target = currentInputConnection?.let(::readVoiceTargetSnapshot) ?: return true
+        checkVoicePrivacy(target)
+        return isContentWithheld()
     }
 
     /** One row per dictation, however it ended: counts and times, and none where content is withheld. */
@@ -4089,7 +4058,7 @@ class KeyboardService :
             showTransientNotice("Voice disabled in password field")
             return
         }
-        if (currentFieldIsIncognito || currentFieldSawSensitivePaste) {
+        if (isContentWithheld()) {
             recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "PRIVATE_FIELD")
             showTransientNotice("Voice disabled in private field")
             return
@@ -4097,25 +4066,6 @@ class KeyboardService :
         val vc = voiceController ?: return
         if (voiceDeckMode() != VoiceDeckMode.HIDDEN) {
             if (voiceSession.setAside) onShowVoiceDeck() else onToggleVoicePause()
-            return
-        }
-        if (!vc.hasRecordAudioPermission()) {
-            recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "VOICE_PERMISSION")
-            showTransientNotice("Mic permission needed")
-            launchMicPermissionRequest()
-            return
-        }
-        reloadLlmConfig()
-        latestLlmConfig.unreadable?.let { unreadable ->
-            recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "VOICE_CONFIG_UNREADABLE")
-            showTransientNotice(unreadable)
-            launchVoiceSettings()
-            return
-        }
-        if (!vc.hasApiKey()) {
-            recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "VOICE_API_KEY_MISSING")
-            showTransientNotice("Gemini API key needed for voice dictation")
-            launchVoiceSettings()
             return
         }
         val ic = currentInputConnection ?: run {
@@ -4149,6 +4099,8 @@ class KeyboardService :
             TextEditPlanner.VoiceTargetVerification.Verified -> Unit
         }
         val verifiedStart = startTarget!!
+        checkVoicePrivacy(verifiedStart)
+        if (isContentWithheld()) return
         if (vc.start()) {
             recordUiTelemetry("voice_dictation", "start")
             activeVoiceAnchor = VoiceSessionAnchor(
@@ -4162,6 +4114,7 @@ class KeyboardService :
     }
 
     override fun onInsertVoiceInput() {
+        if (isContentWithheld()) return
         val vc = voiceController ?: return
         if (!vc.isListening) return
         if (activeVoiceAnchor == null) {
@@ -4198,6 +4151,7 @@ class KeyboardService :
         val vc = voiceController ?: return
         if (!vc.isListening) return
         if (voiceSession.state == VoiceSessionState.PAUSED || voiceSession.state == VoiceSessionState.INTERRUPTED) {
+            if (isContentWithheld()) return
             recordUiTelemetry("voice_dictation", "resume")
             vc.resume()
         } else {
@@ -4227,6 +4181,10 @@ class KeyboardService :
         if (voiceController?.showPast(voiceDraftStore.past) == true) {
             recordUiTelemetry("voice_dictation", "show_last")
         }
+    }
+
+    private fun checkVoicePrivacy(target: TextEditPlanner.VoiceTargetSnapshot) {
+        noticePrivateText(target.fullText ?: (target.beforeSnippet + target.selectedText + target.afterSnippet))
     }
 
     private fun voiceLlmConfig(): LlmConfig {
@@ -4283,7 +4241,7 @@ class KeyboardService :
             recordUiTelemetry("voice_dictation", "insert", outcome = "aborted", errorCode = reason)
             keepOnDeck(notice)
         }
-        if (isSensitiveFieldSession()) return abort("PRIVATE_FIELD", "Not inserted in private field; dictation kept")
+        if (isContentWithheld()) return abort("PRIVATE_FIELD", "Not inserted in private field; dictation kept")
         val ic = currentInputConnection ?: return abort("NO_INPUT_CONNECTION", "No active text field; dictation kept")
         val sameField = anchor != null &&
             anchor.sessionId == finished.sessionId &&
@@ -4293,6 +4251,8 @@ class KeyboardService :
         // The words were meant for another field or cursor; only Insert here sends them here.
         if (!sameField) return abort("target_not_anchored", "Field changed; dictation kept")
         val live = readVoiceTargetSnapshot(ic)
+        live?.let(::checkVoicePrivacy)
+        if (isContentWithheld()) return abort("PRIVATE_FIELD", "Dictation kept")
         val check = TextEditPlanner.verifyVoiceCommitTarget(anchor.target, live)
         if (check is TextEditPlanner.VoiceTargetVerification.Rejected) return abort(check.reason, check.userMessage)
         val target = live!!
@@ -5735,6 +5695,7 @@ class KeyboardService :
     private fun endEditSession(sameField: Boolean = false) {
         pendingEdit?.let { recordEdit(it, EditOutcome.CHANGED) }
         pendingEdit = null
+        if (sameField) onBackspaceScrubCancel()
         editSession.begin(sameField)
         selectingAll = null
         activeBackspaceScrub = null
@@ -5767,11 +5728,9 @@ class KeyboardService :
         }
         var requestedSelection = false
         val editor = fieldEditing(ic, current) { requestedSelection = true }
-        val preEditSnap = if ((command == EditCommand.CUT || command == EditCommand.PASTE) && !sensitive && !currentFieldIsPassword) {
-            editor.liveSnapshot()
-        } else {
-            null
-        }
+        val preEditSnap = if ((command == EditCommand.CUT || command == EditCommand.PASTE) && !isContentWithheld()) {
+            editor.liveSnapshot()?.also { noticePrivateText(it.text) }?.takeUnless { isContentWithheld() }
+        } else null
         pendingEdit = tap
         renderUtilityBar()
         serviceScope.launch {
@@ -5780,43 +5739,25 @@ class KeyboardService :
                     EditCommand.ALL -> editor.selectAll()
                     EditCommand.COPY_ALL -> editor.copyAll(::writeClipboard)
                     EditCommand.COPY -> editor.copySelection(false, ::writeClipboard)
-                    EditCommand.CUT -> {
-                        val cutOutcome = editor.copySelection(true, ::writeClipboard)
-                        if ((cutOutcome == EditOutcome.APPLIED || cutOutcome == EditOutcome.UNCONFIRMED) &&
-                            preEditSnap != null && !isSensitiveFieldSession()
+                    EditCommand.CUT, EditCommand.PASTE -> {
+                        val cut = command == EditCommand.CUT
+                        val inserted = if (cut) "" else clipboardRepository?.primaryClipText()
+                        val outcome = if (cut) editor.copySelection(true, ::writeClipboard) else pasteCurrent(ic, current)
+                        if (preEditSnap != null && inserted != null && current() && !isContentWithheld() &&
+                            outcome in setOf(EditOutcome.APPLIED, EditOutcome.UNCONFIRMED, EditOutcome.DISPATCHED)
                         ) {
-                            editSession.recordWaypoint(
-                                text = preEditSnap.text,
-                                caretStart = preEditSnap.start,
-                                caretEnd = preEditSnap.end,
-                                baseOffset = preEditSnap.offset,
-                                sensitive = false,
-                                reason = "cut",
-                                operationId = operationId,
-                                dirtyAfter = true,
-                                nowMs = SystemClock.uptimeMillis(),
-                            )
+                            val after = editor.liveSnapshot()
+                            val before = preEditSnap
+                            if (after != null && after.offset == before.offset &&
+                                after.text == before.text.replaceRange(before.low, before.high, inserted)
+                            ) {
+                                noticePrivateText(after.text)
+                                setUndoRecord(TextEditPlanner.undoRecordRestoring(
+                                    before.text, after.text, before.start, before.end, before.offset,
+                                ), operationId)
+                            }
                         }
-                        cutOutcome
-                    }
-                    EditCommand.PASTE -> {
-                        val pasteOutcome = pasteCurrent(ic, current)
-                        if (pasteOutcome == EditOutcome.DISPATCHED &&
-                            preEditSnap != null && !isSensitiveFieldSession()
-                        ) {
-                            editSession.recordWaypoint(
-                                text = preEditSnap.text,
-                                caretStart = preEditSnap.start,
-                                caretEnd = preEditSnap.end,
-                                baseOffset = preEditSnap.offset,
-                                sensitive = false,
-                                reason = "paste",
-                                operationId = operationId,
-                                dirtyAfter = true,
-                                nowMs = SystemClock.uptimeMillis(),
-                            )
-                        }
-                        pasteOutcome
+                        outcome
                     }
                     EditCommand.UNDO -> undoCurrent(ic, editor, operationId, target)
                     EditCommand.CLEAR -> {
@@ -5915,17 +5856,22 @@ class KeyboardService :
             }
         }
         val live = editor.liveSnapshot()
+        live?.let { noticePrivateText(it.text) }
+        if (isContentWithheld()) return EditOutcome.UNAVAILABLE
         val resolved = editSession.resolveUndo(live, currentPackageName)
         if (resolved == null) {
             return if (live == null && editSession.hasUndo) EditOutcome.INCOMPLETE else EditOutcome.UNAVAILABLE
         }
         val record = resolved.record
         // Only the Undo of a Clear lasts into another session, which did not see its text taken out.
-        if (record.isFullFieldClear) enteredText.onUndo(record.beforeSlice)
         val outcome = editor.undo(record)
+        if (outcome == EditOutcome.APPLIED && record.isFullFieldClear) enteredText.onUndo(record.beforeSlice)
         editSession.afterUndo(outcome, popCount = resolved.popCount)
         if (outcome == EditOutcome.APPLIED) typing.becomes(record.wordsPutIn, record.wordsTakenOut)
-        if (outcome == EditOutcome.APPLIED) hasSelection = record.restoreCaretStart != record.restoreCaretEnd
+        if (outcome == EditOutcome.APPLIED) {
+            hasSelection = record.restoreCaretStart != record.restoreCaretEnd
+            expectOwnSelection(record.baseOffset + record.restoreCaretStart, record.baseOffset + record.restoreCaretEnd)
+        }
         lastAutoCorrectState = null
         recordCorrectionTelemetry(
             kind = "edit_undone", beforeWord = null, afterWord = null,
@@ -7147,7 +7093,7 @@ class KeyboardService :
     private fun handleWordDelete(
         mode: WordDeleteMode,
         tapMetrics: KeyboardView.KeyTapMetrics? = null,
-        scrubDeleteChars: Int? = null,
+        scrub: ScrubTarget? = null,
     ) {
         refreshJob?.cancel()
         refreshJob = null
@@ -7162,15 +7108,17 @@ class KeyboardService :
             if (edit == TextEditPlanner.ReplacementOutcome.APPLIED) typing.deletedAround(before, after) else typing.caretMoved()
         }
 
-        val extracted = readExtractedText(ic)
-        val currentText = extracted?.text?.toString()
-        if (extracted != null && currentText != null) {
-            val anchor = extracted.selectionStart.coerceIn(0, currentText.length)
-            val caret = extracted.selectionEnd.coerceIn(0, currentText.length)
+        val live = InputBufferBorder(ic, currentPackageName).snapshot()
+        if (scrub != null && (ic !== scrub.ic || !scrub.session.matches(scrub.original, live))) {
+            showTransientNotice("Delete skipped · field changed")
+            return scheduleSuggestionRefresh(delayMs = 0L)
+        }
+        if (live != null) {
+            val currentText = live.text
+            val anchor = live.start
+            val caret = live.end
             val (delStart, delEnd) = if (anchor != caret) {
-                minOf(anchor, caret) to maxOf(anchor, caret)
-            } else if (scrubDeleteChars != null) {
-                (caret - scrubDeleteChars.coerceAtMost(caret)) to caret
+                live.low to live.high
             } else {
                 val (before, after) = mode.lengths(currentText.substring(0, caret), currentText.substring(caret))
                 (caret - before) to (caret + after)
@@ -7182,13 +7130,13 @@ class KeyboardService :
             val deletedSlice = currentText.substring(delStart, delEnd)
             val plan = TextEditPlanner.planReplacement(
                 currentText = currentText,
-                caretStart = anchor,
-                caretEnd = caret,
+                caretStart = scrub?.original?.start ?: anchor,
+                caretEnd = scrub?.original?.end ?: caret,
                 start = delStart,
                 end = delEnd,
                 expectedOriginal = deletedSlice,
                 replacement = "",
-                baseOffset = extracted.startOffset,
+                baseOffset = live.offset,
             ) ?: run {
                 deleted(edit = null, 0, 0)
                 return scheduleSuggestionRefresh(delayMs = 0L)
@@ -7230,15 +7178,11 @@ class KeyboardService :
                 handleDelete(ic, tapMetrics = tapMetrics)
                 return
             }
-            val readLen = maxOf(64, (scrubDeleteChars ?: 0) + 64)
+            val readLen = Deletion.SIGN_WINDOW
             val readBefore = runCatching { ic.getTextBeforeCursor(readLen, 0)?.toString() }.getOrNull()
             val before = readBefore.orEmpty()
             val after = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull().orEmpty()
-            val (beforeLen, afterLen) = if (scrubDeleteChars != null) {
-                scrubDeleteChars.coerceAtMost(before.length) to 0
-            } else {
-                mode.lengths(before, after)
-            }
+            val (beforeLen, afterLen) = mode.lengths(before, after)
             if (beforeLen == 0 && afterLen == 0) {
                 deleted(edit = null, 0, 0)
                 return scheduleSuggestionRefresh(delayMs = 0L)
@@ -8285,13 +8229,21 @@ class KeyboardService :
         ic: InputConnection,
         plan: TextEditPlanner.PlannedReplacement,
     ): TextEditPlanner.ReplacementOutcome {
+        val before = InputBufferBorder(ic, currentPackageName).snapshot()
+        if (currentInputConnection !== ic || before == null ||
+            before.offset != plan.undoRecord.baseOffset || before.text != plan.undoRecord.textBefore
+        ) {
+            invalidateLocalTypingState()
+            showTransientNotice("Edit skipped · field changed")
+            return TextEditPlanner.ReplacementOutcome.MISMATCH
+        }
         val committed = commitPlannedReplacement(ic, plan.undoRecord.baseOffset, plan)
-        val after = readExtractedText(ic)
+        val after = InputBufferBorder(ic, currentPackageName).snapshot()
         val outcome = TextEditPlanner.classifyPlannedReadback(
             committedOk = committed,
             plan = plan,
-            readText = after?.text?.toString(),
-            readOffset = after?.startOffset ?: 0,
+            readText = after?.text,
+            readOffset = after?.offset ?: 0,
         )
         if (outcome != TextEditPlanner.ReplacementOutcome.APPLIED) {
             Log.w(TAG, "PLANNED_REPLACEMENT_NOT_VERIFIED outcome=${outcome.name}")
@@ -8462,14 +8414,12 @@ class KeyboardService :
         var restored = false
         ic.beginBatchEdit()
         try {
-            if (!composingWord.finish(ic)) ic.finishComposingText()
-            // Fail closed: never call commitText at an unrelated caret/selection if setSelection fails.
-            val selected = ic.setSelection(baseOffset + plan.selectStart, baseOffset + plan.selectEnd)
-            if (selected) {
-                applied = ic.commitText(plan.replacement, 1)
-                if (applied) {
-                    restored = ic.setSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
-                }
+            composingWord.resetLocalOnly()
+            applied = InputBufferBorder(ic, currentPackageName).replace(
+                baseOffset + plan.selectStart, baseOffset + plan.selectEnd, plan.replacement,
+            )
+            if (applied) {
+                restored = ic.setSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
             }
         } finally {
             ic.endBatchEdit()
@@ -8806,7 +8756,6 @@ class KeyboardService :
         private const val AUTO_SPACE_SELECTION_GRACE_MS = 1200L
         private const val TOUCH_CALIBRATION_REFRESH_MS = 60_000L
         // Physical phone width reaches ~15 words on the Backspace ruler; 512 UTF-16 units covers ~80+ words over Binder.
-        private const val SCRUB_SURROUNDING_CHARS = 512
         private const val RETROSPECTIVE_COLLISION_MARGIN_BITS = 1.5f
         private val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '\n')
         private val SENTENCE_PUNCT = charArrayOf('.', '!', '?')

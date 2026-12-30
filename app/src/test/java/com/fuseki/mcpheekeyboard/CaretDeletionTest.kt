@@ -105,8 +105,8 @@ class CaretDeletionTest {
     @Test
     fun aWordDeleteTakesASelection() {
         val body = ServiceSource.function("handleWordDelete")
-        assertTrue("minOf(anchor, caret) to maxOf(anchor, caret)" in body)
-        assertTrue(Regex("""caretStart = anchor,\n\s*caretEnd = caret,\n\s*start = delStart,\n\s*end = delEnd,""").containsMatchIn(body))
+        assertTrue("live.low to live.high" in body)
+        assertTrue(Regex("""caretStart = scrub\?\.original\?\.start \?: anchor,\n\s*caretEnd = scrub\?\.original\?\.end \?: caret,\n\s*start = delStart,\n\s*end = delEnd,""").containsMatchIn(body))
         assertTrue(Regex("""if \(hasSelection \|\| .*\n.*\n\s*hasSelection = true\n\s*handleDelete\(ic, tapMetrics = tapMetrics\)\n\s*return""").containsMatchIn(body))
     }
 

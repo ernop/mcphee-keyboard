@@ -123,13 +123,11 @@ class DictationWordsTest {
         assertEquals(listOf("korvel"), pick(model = model).list)
     }
 
-    /** What the keyboard service hands to it, which only Android can run. */
     @Test
-    fun theListIsMadeOfWhatTheKeyboardKnowsNow() {
-        assertTrue(
-            "return DictationWordPicker(suggester::isCommonWord, suggester::dictionaryFormOf, latestPersonalKnowledge, latestPersonalModel)" in
-                ServiceSource.function("dictationWords"),
-        )
+    fun aCloudSetupCannotInheritPersonalTerms() {
+        val engine = ServiceSource.main.resolve("voice/GeminiTranscribeLiveEngine.kt").readText()
+        assertTrue("withheld() || words.isNotEmpty()" in engine)
+        assertTrue("customVocabulary = words" !in engine)
     }
 
     @Test
@@ -184,6 +182,18 @@ class DictationWordsTest {
     }
 
     @Test
+    fun listedCountsMatchTheActualVocabularyIncludingPriorityExclusions() {
+        val n = com.fuseki.mcpheekeyboard.voice.GeminiTranscribeProtocol.MAX_CUSTOM_VOCABULARY
+        val words = pick(before = "UnlistedZ", knowledge = PersonalKnowledgeSnapshot(
+            customWords = (1..n + 1).associate { "extra$it" to "Extra$it" },
+            ignoredWords = setOf("extra1", "unlistedz"),
+        ))
+        assertEquals(n, words.list.size)
+        assertEquals("Extra2", words.list.first())
+        assertEquals(WordSources(saved = n), words.sources)
+    }
+
+    @Test
     fun aRemovedOrIgnoredWordIsNotOffered() {
         val model = model {
             addThreeUses("korvel", "zindle")
@@ -228,7 +238,7 @@ class DictationWordsTest {
         }
     }
 
-    /** What the picker gets of the field: `KeyboardService.dictationWords`. */
+    /** The target window used for a dictation. */
     @Test
     fun theTextAroundTheCursorIsReadWithoutCutWords() {
         fun shown(target: TextEditPlanner.VoiceTargetSnapshot?) = target!!.textToCursor to target.textFromCursor

@@ -61,7 +61,7 @@ class EditingRowTest {
         }
         assertTrue(
             "an Undo can bring a selection back",
-            "if (outcome == EditOutcome.APPLIED) hasSelection = record.restoreCaretStart != record.restoreCaretEnd" in ServiceSource.function("undoCurrent"),
+            "if (outcome == EditOutcome.APPLIED) {\n            hasSelection = record.restoreCaretStart != record.restoreCaretEnd" in ServiceSource.function("undoCurrent"),
         )
     }
 }

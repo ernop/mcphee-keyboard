@@ -388,9 +388,9 @@ class PersonalTypingModel private constructor(
                     McpheeNativeBridge.buildPersonalModel(
                         batchJson = batchJson,
                         suggesterHandle = checker.suggesterHandle,
-                        customJson = checker.customWords?.let { McpheeNativeBridge.json.encodeToString(it) },
-                        ignoredJson = checker.ignoredWords?.let { McpheeNativeBridge.json.encodeToString(it) },
-                        contactsJson = checker.contactNames?.let { McpheeNativeBridge.json.encodeToString(it) },
+                        customJson = McpheeNativeBridge.json.encodeToString(checker.customWords),
+                        ignoredJson = McpheeNativeBridge.json.encodeToString(checker.ignoredWords),
+                        contactsJson = McpheeNativeBridge.json.encodeToString(checker.contactNames),
                     )
                 }
                 else -> {

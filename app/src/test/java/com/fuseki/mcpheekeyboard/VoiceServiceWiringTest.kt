@@ -53,7 +53,7 @@ class VoiceServiceWiringTest {
         val commit = body("commitVoiceDictation")
         assertInOrder(
             commit,
-            "if (isSensitiveFieldSession()) return abort(",
+            "if (isContentWithheld()) return abort(",
             "currentInputConnection ?: return abort(",
             "if (!sameField) return abort(",
             "readVoiceTargetSnapshot(ic)",
@@ -112,11 +112,11 @@ class VoiceServiceWiringTest {
 
     @Test
     fun aPrivateFieldNeverShowsTheDraft() {
-        assertTrue("if (isSensitiveFieldSession()) VoiceSessionSnapshot() else voiceSession" in body("shownVoiceSession"))
+        assertTrue("if (isContentWithheld()) VoiceSessionSnapshot() else voiceSession" in body("shownVoiceSession"))
         assertTrue("voiceSession = shownVoiceSession()," in body("renderStrip"))
         assertTrue("shownVoiceSession()" in body("voiceDeckMode"))
         // The Mic key, which would open a stored draft, stops before it in such fields.
-        assertInOrder(body("onToggleVoiceInput"), "if (currentFieldIsPassword) {", "if (currentFieldIsIncognito || currentFieldSawSensitivePaste) {", "voiceDraftStore.draft")
+        assertInOrder(body("onToggleVoiceInput"), "if (currentFieldIsPassword) {", "if (isContentWithheld()) {", "voiceDraftStore.draft")
     }
 
     /** Else a misheard word would teach the keyboard (WrittenWordsTest). */
@@ -150,7 +150,7 @@ class VoiceServiceWiringTest {
     /** VoiceDictationControllerTest and VoiceDraftStoreTest: such words never reach storage. */
     @Test
     fun wordsSpokenOrInsertedWhereContentIsWithheldAreMarked() {
-        assertTrue("isContentWithheld = ::isContentWithheld," in body("onCreate"))
+        assertTrue("isContentWithheld = ::voiceContentWithheld," in body("onCreate"))
         assertInOrder(
             body("commitVoiceDictation"),
             // Before the mark, after which the field withholds its content too.
@@ -162,14 +162,12 @@ class VoiceServiceWiringTest {
         )
     }
 
-    /** DictationWordsTest: which words these are. */
     @Test
-    fun theRecognizerGetsNoWordOfAFieldWhoseContentIsWithheld() {
-        assertTrue("dictationWords = ::dictationWords," in body("onCreate"))
-        val words = body("dictationWords")
-        assertTrue("val field = if (isContentWithheld()) null else currentInputConnection?.let(::readVoiceTargetSnapshot)" in words)
-        assertTrue(".pick(said, textBefore = field?.textToCursor.orEmpty(), textAfter = field?.textFromCursor.orEmpty())" in words)
-        assertEquals("nothing else reads the field there", 1, Regex("""currentInputConnection|\bic\b""").findAll(words).count())
+    fun cloudVoiceGetsNoFieldVocabularyAndRechecksTheTarget() {
+        assertFalse("DictationWordPicker" in service)
+        assertFalse("dictationWords =" in body("onCreate"))
+        assertInOrder(body("voiceContentWithheld"), "if (isContentWithheld())", "currentInputConnection", "checkVoicePrivacy(target)", "return isContentWithheld()")
+        assertInOrder(body("onToggleVoiceInput"), "checkVoicePrivacy(verifiedStart)", "if (isContentWithheld()) return", "vc.start()")
     }
 
     /** What was typed over a misheard word is read from the recording, where it stands once its text is written. */
