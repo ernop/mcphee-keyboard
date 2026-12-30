@@ -175,11 +175,6 @@ class KeyboardView @JvmOverloads constructor(
     private var frozenPressContinuation: ContinuationGeometry.Snapshot? = null
     private val touchSlopPx: Float by lazy { ViewConfiguration.get(context).scaledTouchSlop.toFloat() }
     private val continuationPaintRect = RectF()
-    private val flickTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
     private var enterLabel: String = "\u21b5"
     private var touchAdaptMode: PrefsStore.TouchAdaptMode = PrefsStore.TouchAdaptMode.OFF
     private var touchCalibration: TouchCalibration.Profile = TouchCalibration.EMPTY
@@ -457,10 +452,7 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     fun setCornerFlickEnabled(enabled: Boolean) {
-        if (cornerFlickEnabled == enabled) return
         cornerFlickEnabled = enabled
-        staticBitmapDirty = true
-        invalidate()
     }
 
     fun setContinuationCueMode(mode: PrefsStore.ContinuationCueMode) {
@@ -1169,9 +1161,6 @@ class KeyboardView @JvmOverloads constructor(
                             drawMergedKeyLine(canvas, topLine, labelCenterX, baseY - lineOffset, fitWidth, fgColor, isAccentKey, highlightSlot = flickPreviewSlot, slotOffset = 0)
                             drawMergedKeyLine(canvas, botLine, labelCenterX, baseY + lineOffset, fitWidth, fgColor, isAccentKey, highlightSlot = flickPreviewSlot, slotOffset = topLine.length)
                         } else {
-                            if (cornerFlickEnabled && currentLayout == KeyboardLayout.QWERTY && topLine.length == 3) {
-                                drawUpFlickIndicator(canvas, labelCenterX, baseRect.top + 5.5f * density, highlighted = flickPreviewSlot == 1)
-                            }
                             val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
                             drawMergedKeyLine(canvas, topLine, labelCenterX, textY, fitWidth, fgColor, isAccentKey, highlightSlot = flickPreviewSlot, slotOffset = 0)
                         }
@@ -1339,20 +1328,6 @@ class KeyboardView @JvmOverloads constructor(
         val g = (Color.green(from) * inv + Color.green(to) * f).roundToInt().coerceIn(0, 255)
         val b = (Color.blue(from) * inv + Color.blue(to) * f).roundToInt().coerceIn(0, 255)
         return Color.argb(a, r, g, b)
-    }
-
-    /** Subtle upward chevron above the middle glyph of 3-letter merged keys indicating up-flick for center letter. */
-    private fun drawUpFlickIndicator(canvas: Canvas, cx: Float, tipY: Float, highlighted: Boolean) {
-        val halfW = 2.8f * density
-        val h = 2.1f * density
-        flickTickPaint.strokeWidth = (if (highlighted) 1.6f else 1.1f) * density
-        flickTickPaint.color = if (highlighted) actionBgColor else keyHintColor
-        flickTickPaint.alpha = if (highlighted) 255 else 155
-        iconPath.reset()
-        iconPath.moveTo(cx - halfW, tipY + h)
-        iconPath.lineTo(cx, tipY)
-        iconPath.lineTo(cx + halfW, tipY + h)
-        canvas.drawPath(iconPath, flickTickPaint)
     }
 
     private fun drawMergedKeyLine(
