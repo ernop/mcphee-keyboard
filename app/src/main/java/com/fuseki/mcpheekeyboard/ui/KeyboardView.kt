@@ -250,10 +250,6 @@ class KeyboardView @JvmOverloads constructor(
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT
     }
-    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.RIGHT
-        typeface = Typeface.DEFAULT
-    }
     private val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val swipeTrailColor = ContextCompat.getColor(context, R.color.swipe_trail)
     private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -340,11 +336,8 @@ class KeyboardView @JvmOverloads constructor(
     private val keyCornerRadius = resources.getDimension(R.dimen.key_corner_radius)
     private val keyTextSize = resources.getDimension(R.dimen.key_text_size)
     private val keyTextSizeSmall = resources.getDimension(R.dimen.key_text_size_small)
-    private val keyHintSize = resources.getDimension(R.dimen.key_hint_size)
 
     init {
-        hintPaint.textSize = keyHintSize
-        hintPaint.color = keyHintColor
         isClickable = true
         isFocusable = false
     }
@@ -1204,23 +1197,6 @@ class KeyboardView @JvmOverloads constructor(
                 }
             }
         }
-
-        val suppressSingleLetterCornerHint = keyDef.isLetterKey &&
-            currentLayout == KeyboardLayout.QWERTY &&
-            KeyboardLayout.computeKeyGeometry(qwertyDesign).hasMergedKeys
-        if (keyDef.flickHint.isNotEmpty()) {
-            val inset = density * 3.5f
-            canvas.drawText(keyDef.flickHint, rect.right - inset, rect.top - hintPaint.ascent() + inset * 0.35f, hintPaint)
-        } else if (keyDef.mergedChars.isEmpty() && keyDef.longPressChars.isNotEmpty() && !keyDef.isSpecial && !suppressSingleLetterCornerHint) {
-            val hint = keyDef.longPressChars.first().toString()
-            val inset = density * 4.5f
-            if (cell != null) {
-                val corner = cell.hintCorner(hintHeight = hintPaint.descent() - hintPaint.ascent(), inset = inset)
-                canvas.drawText(hint, corner.x, corner.y - hintPaint.ascent(), hintPaint)
-            } else {
-                canvas.drawText(hint, rect.right - inset, rect.top - hintPaint.ascent() + inset * 0.4f, hintPaint)
-            }
-        }
     }
 
     private fun drawShiftIcon(canvas: Canvas, cx: Float, cy: Float, color: Int, keyWidthPx: Float) {
@@ -1632,7 +1608,12 @@ class KeyboardView @JvmOverloads constructor(
                     PointerGestureState.Idle -> return true
 
                     is PointerGestureState.LongPressPopupActive -> {
-                        if (st.selection.moveTo(x)) paintLongPressCells(st.selection.index)
+                        if (st.selection.moveTo(x)) {
+                            paintLongPressCells(st.selection.index)
+                            if (hapticsEnabled) {
+                                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                        }
                         return true
                     }
 
@@ -2526,11 +2507,14 @@ class KeyboardView @JvmOverloads constructor(
                 val kp = gestureState as? PointerGestureState.KeyPressed ?: return@Runnable
                 kp.flick?.disqualify()
                 dismissKeyPreview()
+                if (hapticsEnabled) {
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                }
                 gestureState = PointerGestureState.LongPressPopupActive(kp, showLongPressPopup(keyDef, rect))
                 invalidate()
             }
             longPressRunnable = runner
-            postDelayed(runner, HOLD_DELAY_MS)
+            postDelayed(runner, LONG_PRESS_POPUP_DELAY_MS)
         }
     }
 
@@ -2596,26 +2580,27 @@ class KeyboardView @JvmOverloads constructor(
         }
 
         val density = resources.displayMetrics.density
-        val padH = (4 * density).toInt()
+        val padH = (5 * density).toInt()
         val edgeMargin = (4 * density).toInt()
         val defaultIndex = keyDef.defaultLongPressIndex(alphabeticalWithinKey)
         val popupLayout = KeyboardHitTester.layoutPopupHorizontal(
             viewWidthPx = width,
             anchorCenterXInView = lastX.coerceIn(rect.left, rect.right),
             itemCount = chars.size,
-            preferredCellWidthPx = (38 * density).toInt(),
+            preferredCellWidthPx = (42 * density).toInt(),
             horizontalPaddingPx = padH * 2,
             edgeMarginPx = edgeMargin,
             defaultIndex = defaultIndex,
         )
         val cellW = popupLayout.cellWidthPx
-        val cellH = (44 * density).toInt()
+        val cellH = (46 * density).toInt()
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(padH, padH, padH, padH)
+            elevation = 6f * density
             background = GradientDrawable().apply {
                 setColor(popupBgColor)
-                cornerRadius = 8f * density
+                cornerRadius = 10f * density
                 setStroke((1 * density).toInt(), keyBorderColor)
             }
         }
@@ -2624,7 +2609,7 @@ class KeyboardView @JvmOverloads constructor(
                 text = ch
                 gravity = Gravity.CENTER
                 setTextColor(keyTextColor)
-                textSize = 19f
+                textSize = 20f
                 layoutParams = LinearLayout.LayoutParams(cellW, cellH)
             }.also { container.addView(it) }
         }
@@ -2650,11 +2635,10 @@ class KeyboardView @JvmOverloads constructor(
         }
         return LongPressSelection(
             characters = chars,
-            firstCellLeft = (popupLayout.xInViewPx + padH).toFloat(),
-            cellWidth = cellW.toFloat(),
             defaultIndex = defaultIndex,
             openedAt = lastX,
-            slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
+            stepWidth = LONG_PRESS_STEP_DP * density,
+            viewWidth = width.toFloat(),
         )
     }
 
@@ -2663,12 +2647,14 @@ class KeyboardView @JvmOverloads constructor(
         longPressCells.forEachIndexed { i, tv ->
             if (i == index) {
                 tv.setTextColor(keyTextOnAccent)
+                tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD)
                 tv.background = GradientDrawable().apply {
                     setColor(actionBgColor)
-                    cornerRadius = 6f * density
+                    cornerRadius = 7f * density
                 }
             } else {
                 tv.setTextColor(keyTextColor)
+                tv.setTypeface(Typeface.DEFAULT, Typeface.NORMAL)
                 tv.background = null
             }
         }
@@ -2695,6 +2681,8 @@ class KeyboardView @JvmOverloads constructor(
     companion object {
         private const val TAG = "KeyboardView"
         private const val HOLD_DELAY_MS = 380L
+        private const val LONG_PRESS_POPUP_DELAY_MS = 260L
+        private const val LONG_PRESS_STEP_DP = 30f
         private const val DELETE_REPEAT_MS = 55L
         private const val TRAIL_SAMPLE_STEP_DP = 3.5f
         private const val TRAIL_MAX_SEGMENTS = 26

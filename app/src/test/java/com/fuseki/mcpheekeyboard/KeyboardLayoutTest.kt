@@ -611,7 +611,7 @@ class KeyboardLayoutTest {
     }
 
     @Test
-    fun mergedKeysExposeOnlyKeycapLettersInVisualOrderWithSmartUnderThumbDefault() {
+    fun mergedKeysExposeOnlyKeycapLettersInVisualOrderWithConsistentCenterLeftDefault() {
         for (design in PrefsStore.QwertyDesign.entries) {
             val mergedKeys = KeyboardLayout.QWERTY.getRows(false, design).flatten().filter { it.mergedChars.length >= 2 }
             for (k in mergedKeys) {
@@ -627,47 +627,41 @@ class KeyboardLayoutTest {
                     opts,
                 )
                 val defIdx = k.defaultLongPressIndex()
-                assertTrue("$design ${k.label}: defaultLongPressIndex in bounds", defIdx in opts.indices)
-                assertNotEquals(
-                    "$design ${k.label}: merged default long-press should target a non-primary letter",
-                    k.primaryLetter,
-                    opts[defIdx],
+                assertEquals(
+                    "$design ${k.label}: defaultLongPressIndex must always be (n - 1) / 2",
+                    (opts.length - 1) / 2,
+                    defIdx,
                 )
             }
         }
 
-        // Verify concrete C9 & C10-C15 thoughtful defaults (highest-freq non-primary letter in visual order)
-        val c9ByMerged = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.MERGE_08_NAV)
+        // Verify concrete positional rule: 2 -> 1st (0), 3 -> middle (1), 4 -> 2nd not 3rd (1)
+        val astraByMerged = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
             .flatten().filter { it.mergedChars.length >= 2 }.associateBy { it.mergedChars }
-        assertEquals("we", c9ByMerged.getValue("we").effectiveLongPressChars())
-        assertEquals('w', c9ByMerged.getValue("we").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
-        assertEquals("gv", c9ByMerged.getValue("gv").effectiveLongPressChars())
-        assertEquals('v', c9ByMerged.getValue("gv").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
-        assertEquals("ij", c9ByMerged.getValue("ij").effectiveLongPressChars())
-        assertEquals('j', c9ByMerged.getValue("ij").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
-        assertEquals("ok", c9ByMerged.getValue("ok").effectiveLongPressChars())
-        assertEquals('k', c9ByMerged.getValue("ok").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
-        assertEquals("yuh", c9ByMerged.getValue("yuh").effectiveLongPressChars())
-        assertEquals('u', c9ByMerged.getValue("yuh").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
-        assertEquals("qzx", c9ByMerged.getValue("qzx").effectiveLongPressChars())
+        assertEquals("qwer", astraByMerged.getValue("qwer").effectiveLongPressChars())
+        assertEquals('w', astraByMerged.getValue("qwer").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
+        assertEquals("yuh", astraByMerged.getValue("yuh").effectiveLongPressChars())
+        assertEquals('u', astraByMerged.getValue("yuh").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
+        assertEquals("okp", astraByMerged.getValue("okp").effectiveLongPressChars())
+        assertEquals('k', astraByMerged.getValue("okp").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
+        assertEquals("aczx", astraByMerged.getValue("aczx").effectiveLongPressChars())
+        assertEquals('c', astraByMerged.getValue("aczx").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
+        assertEquals("dfb", astraByMerged.getValue("dfb").effectiveLongPressChars())
+        assertEquals('f', astraByMerged.getValue("dfb").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
+        assertEquals("ijgv", astraByMerged.getValue("ijgv").effectiveLongPressChars())
+        assertEquals('j', astraByMerged.getValue("ijgv").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
+        assertEquals("ml", astraByMerged.getValue("ml").effectiveLongPressChars())
+        assertEquals('m', astraByMerged.getValue("ml").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
 
-        val c10ByMerged = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.MERGE_10)
-            .flatten().filter { it.mergedChars.length >= 2 }.associateBy { it.mergedChars }
-        assertEquals("ijgv", c10ByMerged.getValue("ijgv").effectiveLongPressChars())
-        assertEquals('g', c10ByMerged.getValue("ijgv").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
-        assertEquals("ml", c10ByMerged.getValue("ml").effectiveLongPressChars())
-        assertEquals('m', c10ByMerged.getValue("ml").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
-
-        // Alphabetical-within-key ordering keeps keycap and long-press options strictly 1:1.
-        assertEquals("qxz", c9ByMerged.getValue("qzx").orderedMergedChars(alphabetical = true))
-        assertEquals("huy", c9ByMerged.getValue("yuh").orderedMergedChars(alphabetical = true))
-        assertEquals("huy", c9ByMerged.getValue("yuh").effectiveLongPressChars(alphabetical = true))
-        assertEquals('u', c9ByMerged.getValue("yuh").let { it.effectiveLongPressChars(true)[it.defaultLongPressIndex(true)] })
-        assertEquals("gijv", c10ByMerged.getValue("ijgv").orderedMergedChars(alphabetical = true))
-        assertEquals("gijv", c10ByMerged.getValue("ijgv").effectiveLongPressChars(alphabetical = true))
-        assertEquals('g', c10ByMerged.getValue("ijgv").let { it.effectiveLongPressChars(true)[it.defaultLongPressIndex(true)] })
-        assertEquals("lm", c10ByMerged.getValue("ml").orderedMergedChars(alphabetical = true))
-        assertEquals('m', c10ByMerged.getValue("ml").let { it.effectiveLongPressChars(true)[it.defaultLongPressIndex(true)] })
+        // Alphabetical-within-key ordering keeps keycap, long-press options, and (n - 1) / 2 default strictly 1:1.
+        assertEquals("eqrw", astraByMerged.getValue("qwer").effectiveLongPressChars(alphabetical = true))
+        assertEquals('q', astraByMerged.getValue("qwer").let { it.effectiveLongPressChars(true)[it.defaultLongPressIndex(true)] })
+        assertEquals("huy", astraByMerged.getValue("yuh").effectiveLongPressChars(alphabetical = true))
+        assertEquals('u', astraByMerged.getValue("yuh").let { it.effectiveLongPressChars(true)[it.defaultLongPressIndex(true)] })
+        assertEquals("gijv", astraByMerged.getValue("ijgv").effectiveLongPressChars(alphabetical = true))
+        assertEquals('i', astraByMerged.getValue("ijgv").let { it.effectiveLongPressChars(true)[it.defaultLongPressIndex(true)] })
+        assertEquals("lm", astraByMerged.getValue("ml").effectiveLongPressChars(alphabetical = true))
+        assertEquals('l', astraByMerged.getValue("ml").let { it.effectiveLongPressChars(true)[it.defaultLongPressIndex(true)] })
     }
 
     @Test

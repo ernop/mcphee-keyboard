@@ -33,7 +33,7 @@ class PressEndTest {
 
     private fun popup(selected: Int = 1) = LongPressPopupActive(
         pressed(KeyDef("w", mergedChars = "we")),
-        LongPressSelection(listOf("w", "e"), firstCellLeft = 100f, cellWidth = 40f, defaultIndex = selected, openedAt = 160f, slop = 8f),
+        LongPressSelection(listOf("w", "e"), defaultIndex = selected, openedAt = 160f, stepWidth = 40f),
     )
 
     private val space = SpaceLocked(3, 2, 10f, 10f, 0L, contact)

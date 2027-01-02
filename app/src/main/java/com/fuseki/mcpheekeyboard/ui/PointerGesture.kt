@@ -163,32 +163,57 @@ internal sealed class PointerGestureState {
 }
 
 /**
- * The [characters] of an open long-press popup, in cells [cellWidth] wide from [firstCellLeft], and the selected
- * one: that at [defaultIndex], which the key stands for, until the finger leaves the place [openedAt] where it held
- * the key by more than it wanders at rest ([slop]). Near the edge of the screen another cell may stand above it.
+ * Ordered horizontal long-press popup selection (`subkey_1 .. subkey_n`) anchored relative to where
+ * the finger held the key ([openedAt]).
+ *
+ * - Starts on [defaultIndex] (`(n - 1) / 2`) with a centered `(0.5 + hysteresisFraction) * step`
+ *   deadzone so slight thumb tremor never misfires.
+ * - Sliding left monotonically steps toward index `0` and sliding right monotonically steps toward
+ *   `lastIndex` — strictly clamped (never loops/wraps) and never teleports backward when the popup
+ *   is shifted inward near a screen edge.
+ * - Uses [stepWidth] normally, compressing smoothly toward whichever bezel is closer than
+ *   `slots * stepWidth` so every edge option remains reachable step-by-step without skipping slots
+ *   or hitting the glass edge.
+ * - Applies boundary hysteresis ([hysteresisFraction] of a slot) so hovering near a border never
+ *   flickers between adjacent characters.
  */
 internal class LongPressSelection(
     val characters: List<String>,
-    private val firstCellLeft: Float,
-    private val cellWidth: Float,
-    defaultIndex: Int,
+    val defaultIndex: Int,
     private val openedAt: Float,
-    private val slop: Float,
+    private val stepWidth: Float,
+    private val viewWidth: Float = 0f,
+    private val hysteresisFraction: Float = 0.15f,
 ) {
-    var index: Int = defaultIndex
+    var index: Int = defaultIndex.coerceIn(0, (characters.lastIndex).coerceAtLeast(0))
         private set
-    private var following = false
+
+    private val baseStep: Float = stepWidth.coerceAtLeast(1f)
+    private val leftSlots: Int = index
+    private val rightSlots: Int = (characters.lastIndex - index).coerceAtLeast(0)
+    private val roomLeft: Float = if (viewWidth > 0f) openedAt.coerceAtLeast(1f) else Float.POSITIVE_INFINITY
+    private val roomRight: Float = if (viewWidth > 0f) (viewWidth - openedAt).coerceAtLeast(1f) else Float.POSITIVE_INFINITY
+    internal val leftStep: Float = if (leftSlots <= 0) baseStep else min(baseStep, roomLeft / leftSlots)
+    internal val rightStep: Float = if (rightSlots <= 0) baseStep else min(baseStep, roomRight / rightSlots)
 
     val selected: String get() = characters[index]
 
-    /** Selects the cell at [x], the nearest one past either end, once the finger slides. True when the selection changed. */
+    /** Updates selection monotonically from horizontal finger position [x]. True when the selection changed. */
     fun moveTo(x: Float): Boolean {
-        if (!following && abs(x - openedAt) <= slop) return false
-        following = true
-        val next = ((x - firstCellLeft) / cellWidth).toInt().coerceIn(0, characters.lastIndex)
-        if (next == index) return false
-        index = next
-        return true
+        if (characters.size <= 1) return false
+        val dx = x - openedAt
+        val u = if (dx < 0f) dx / leftStep else dx / rightStep
+        val hyst = hysteresisFraction.coerceIn(0f, 0.45f)
+        val prev = index
+        var rel = index - defaultIndex
+        while (rel < rightSlots && u >= rel + 0.5f + hyst) {
+            rel++
+        }
+        while (rel > -leftSlots && u <= rel - 0.5f - hyst) {
+            rel--
+        }
+        index = (defaultIndex + rel).coerceIn(0, characters.lastIndex)
+        return index != prev
     }
 }
 
@@ -354,7 +379,7 @@ internal fun PointerGestureState.outcomeAt(end: PressEnd, keyUnderFinger: Pair<I
  *
  * Maps displayed character slots (in [KeyDef.orderedMergedChars] order) to cardinal/quadrant cones
  * while staying strictly inside the original painted keycap so slide-typing, rollover, and the
- * 380 ms long-press popup remain intact:
+ * 260 ms long-press popup remain intact:
  * - 2-letter key (`ml`): Left (180°), Right (0°).
  * - 3-letter key (`yuh`, `okp`, `dfb`): Left (180°), Up (270°), Right (0°); Down unassigned.
  * - 4-letter 2x2 key (`qw/er`, `ac/zx`, `ij/gv`): NW (225°), NE (315°), SW (135°), SE (45°).

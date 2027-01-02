@@ -98,38 +98,18 @@ data class KeyDef(
     }
 
     /**
-     * Preferred under-thumb default index when the long-press popup opens:
-     * - Merged keys default to the highest-frequency non-primary letter on the key (since plain
-     *   tap already emits [primaryLetter]), keeping popup cell order strictly aligned with the keycap.
-     * - Single keys default to index 0 (the corner hint character).
+     * Deterministic under-thumb default index when the long-press popup opens:
+     * always the center-left slot `(count - 1) / 2` in the ordered list `(subkey_1, ..., subkey_n)`:
+     * - 1 item  -> index 0 (only item)
+     * - 2 items -> index 0 (1st of 2)
+     * - 3 items -> index 1 (middle of 3)
+     * - 4 items -> index 1 (2nd, not 3rd, of 4)
+     * - 5 items -> index 2 (middle of 5)
+     * - 6 items -> index 2 (3rd, not 4th, of 6)
      */
     fun defaultLongPressIndex(alphabetical: Boolean = false): Int {
-        val options = effectiveLongPressChars(alphabetical)
-        if (options.length <= 1 || mergedChars.length < 2) return 0
-        val primary = primaryLetter
-        var bestIdx = 0
-        var bestRank = -1
-        for (i in options.indices) {
-            val ch = options[i]
-            if (ch == primary) continue
-            val rank = MERGED_LETTER_FREQ_RANK[ch] ?: 0
-            if (rank > bestRank) {
-                bestRank = rank
-                bestIdx = i
-            }
-        }
-        return bestIdx
-    }
-
-    companion object {
-        // Corpus letter frequency ranking (higher = more frequent in Ernest's real typing telemetry)
-        // used to pick the most-needed non-primary letter as the zero-slide long-press default.
-        private val MERGED_LETTER_FREQ_RANK: Map<Char, Int> = mapOf(
-            'e' to 26, 't' to 25, 'a' to 24, 'o' to 23, 'i' to 22, 's' to 21, 'n' to 20,
-            'h' to 19, 'r' to 18, 'l' to 17, 'd' to 16, 'u' to 15, 'w' to 14, 'm' to 13,
-            'c' to 12, 'g' to 11, 'b' to 10, 'y' to 9, 'f' to 8, 'k' to 7, 'p' to 6,
-            'v' to 5, 'j' to 4, 'x' to 3, 'z' to 2, 'q' to 1,
-        )
+        val count = effectiveLongPressChars(alphabetical).length
+        return if (count <= 1) 0 else (count - 1) / 2
     }
 }
 
