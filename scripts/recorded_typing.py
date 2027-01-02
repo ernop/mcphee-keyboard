@@ -781,6 +781,9 @@ class Typist:
         self.forget_caret(ts)
         self.field.write(label, ts)
 
+    key_literal_flick = key_long_press
+    key_literal_qwerty = key_long_press
+
     def type_letter(self, char: Char) -> None:
         self.read_field(char.born)
         if not self.field.run_before() and not self.field.run_after():
@@ -1018,7 +1021,7 @@ class Typist:
             self.forget_caret(ts)
 
 
-_LETTER_KEYS = ("tap", "long_press", "backspace")
+_LETTER_KEYS = ("tap", "long_press", "literal_flick", "literal_qwerty", "backspace")
 _UNDONE = ("auto_correct_reverted", "suggestion_reverted")
 # What puts words into the text in one piece (FieldTyping.putIn), besides the suggestions and swipes.
 _WHOLE_WORDS = frozenset(("next_word_accepted", "voice_commit", "swipe_alt_accepted", "cross_space_merge", "backward_fix_accepted",

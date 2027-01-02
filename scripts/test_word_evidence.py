@@ -146,8 +146,11 @@ class SessionTextsTest(unittest.TestCase):
         self.assertEqual("we met at noon", self.judge("we met at noon", [
             *presses("we "), ("voice_commit", "we", "met at noon")])[0])
         self.assertEqual("see you", self.judge("see you", [*presses("see "), ("next_word_accepted", "see", "you")])[0])
-        # A line break, and a character chosen in a long-press popup.
-        self.assertEqual("a\nb\u00e9", self.judge("a\nb\u00e9", [*presses("a\nb"), ("long_press", "\u00e9")])[0])
+        # A line break, and characters chosen explicitly via long-press popup, merged-key flick, or literal QWERTY.
+        self.assertEqual(
+            "a\nb\u00e9cx",
+            self.judge("a\nb\u00e9cx", [*presses("a\nb"), ("long_press", "\u00e9"), ("literal_flick", "c"), ("literal_qwerty", "x")])[0],
+        )
 
     def test_a_correction_that_was_not_applied_accounts_for_nothing(self):
         aborted = [*presses("becuse"), ("backward_fix_accepted", "becuse", "because", "aborted")]
@@ -244,7 +247,10 @@ class SessionTextsTest(unittest.TestCase):
         word_ends = set(re.findall(r'"([a-z_]+)"', "".join(
             re.findall(r"eventType: String = ([^\n]+)", source) + re.findall(r"(?<!fun )commitMark\(([^\n]+)", source))))
         self.assertEqual({"enter", "boundary", "long_press"}, word_ends)
-        events = names("recordKeyTelemetry", "eventType", {"selectionEvent": selections, "eventType": word_ends})
+        field_typing = (SCRIPT_DIR.parent / "app/src/main/java/com/fuseki/mcpheekeyboard/suggest/FieldTyping.kt").read_text(encoding="utf-8")
+        letter_origins = set(re.findall(r'\b[A-Z_]+\("([a-z_]+)"\)', field_typing.split("enum class LetterInputOrigin", 1)[1].split("}", 1)[0]))
+        self.assertLessEqual({"tap", "long_press", "literal_flick", "literal_qwerty"}, letter_origins)
+        events = names("recordKeyTelemetry", "eventType", {"selectionEvent": selections, "eventType": word_ends, "effectiveOrigin.eventType": letter_origins}) | letter_origins
         self.assertLessEqual(word_evidence.EDITOR_EVENTS, events)
         self.assertLess(20, len(kinds))
         self.assertLess(10, len(events))

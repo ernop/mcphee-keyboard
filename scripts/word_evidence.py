@@ -43,7 +43,7 @@ _SAME_LENGTH = frozenset({
 # restarted in the same field.
 EDITOR_EVENTS = frozenset({
     "unexpected_selection", "selection_at_known_caret", "unsynced_selection", "own_move_selection", "input_restart"})
-_LABEL_KEYS = frozenset({"tap", "boundary", "long_press", "swipe"})
+_LABEL_KEYS = frozenset({"tap", "boundary", "long_press", "literal_flick", "literal_qwerty", "swipe"})
 _DELETE_KEYS = frozenset({"backspace", "forward_delete"})
 # A `backspace_swipe` comes with a word_deleted correction, which holds the deleted word.
 _NO_TEXT_KEYS = EDITOR_EVENTS | {
